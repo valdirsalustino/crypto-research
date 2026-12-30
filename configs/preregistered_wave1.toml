@@ -1,0 +1,73 @@
+# Pre-Registered Wave-1 Cross-Sectional Hypotheses (FROZEN — ZERO TUNING)
+# Temporal Vault:
+#   IS Window: 2022-01-01T00:00:00Z -> 2025-01-01T00:00:00Z (covers 2022, 2023, 2024)
+#   Warm-up:   2021-11-25T00:00:00Z -> 2021-12-31T23:59:59Z
+#   OOS Vault: 2025-01-01T00:00:00Z -> 2026-12-31T23:59:59Z (HARD LOCKED)
+
+[vault]
+warmup_start_utc = "2021-11-25T00:00:00Z"
+is_start_utc = "2022-01-01T00:00:00Z"
+is_end_utc = "2025-01-01T00:00:00Z"
+oos_start_utc = "2025-01-01T00:00:00Z"
+oos_end_utc = "2027-01-01T00:00:00Z"
+
+[gates]
+required_positive_is_years = [2022, 2023, 2024]
+min_stress_2x_sharpe = 1.0
+min_stress_2x_pf = 1.20
+max_stress_2x_drawdown_pct = 0.15
+min_stress_2x_t_stat = 2.0
+max_abs_btc_daily_corr = 0.25
+require_zero_liquidations = true
+random_placebo_seeds = [101, 202, 303, 404, 505]
+
+[[strategies]]
+id = "cs_funding_carry_3d_24h"
+kind = "funding_carry"
+role = "primary_carry"
+lookback_days = 3
+vol_lookback_days = 14
+rebalance_hours = 24
+
+[[strategies]]
+id = "cs_funding_carry_7d_72h"
+kind = "funding_carry"
+role = "slow_carry"
+lookback_days = 7
+vol_lookback_days = 14
+rebalance_hours = 72
+
+[[strategies]]
+id = "cs_vol_adj_mom_7d_72h"
+kind = "vol_adj_momentum"
+role = "primary_momentum"
+lookback_days = 7
+vol_lookback_days = 14
+rebalance_hours = 72
+
+[[strategies]]
+id = "cs_vol_adj_mom_14d_168h"
+kind = "vol_adj_momentum"
+role = "slow_momentum"
+lookback_days = 14
+vol_lookback_days = 14
+rebalance_hours = 168
+
+[[strategies]]
+id = "cs_short_term_rev_24h"
+kind = "short_term_reversal"
+role = "fee_stress_reversal"
+lookback_days = 1
+vol_lookback_days = 14
+rebalance_hours = 24
+
+[[strategies]]
+id = "cs_carry_mom_blend_72h"
+kind = "carry_mom_blend"
+role = "zero_fitted_blend"
+carry_lookback_days = 3
+momentum_lookback_days = 7
+vol_lookback_days = 14
+rebalance_hours = 72
+carry_weight = 0.5
+momentum_weight = 0.5

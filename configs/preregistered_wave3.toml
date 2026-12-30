@@ -1,0 +1,63 @@
+# Pre-Registered Wave-3 Orthogonal Microstructure, Unclamped Basis & Residual Momentum (FROZEN)
+# Final Pre-Committed IS Wave (M = 14 cumulative trials; Option C hard stopping rule if 0 pass)
+# Temporal Vault:
+#   IS Window: 2022-01-01T00:00:00Z -> 2025-01-01T00:00:00Z (covers 2022, 2023, 2024)
+#   Warm-up:   2021-11-25T00:00:00Z -> 2021-12-31T23:59:59Z
+#   OOS Vault: 2025-01-01T00:00:00Z -> 2026-12-31T23:59:59Z (HARD LOCKED)
+
+[vault]
+warmup_start_utc = "2021-11-25T00:00:00Z"
+is_start_utc = "2022-01-01T00:00:00Z"
+is_end_utc = "2025-01-01T00:00:00Z"
+oos_start_utc = "2025-01-01T00:00:00Z"
+oos_end_utc = "2027-01-01T00:00:00Z"
+
+[gates]
+required_positive_is_years = [2022, 2023, 2024]
+min_stress_2x_sharpe = 1.0
+min_stress_2x_pf = 1.20
+max_stress_2x_drawdown_pct = 0.15
+min_stress_2x_t_stat = 2.0
+max_abs_btc_daily_corr = 0.25
+require_zero_liquidations = true
+random_placebo_seeds = [101, 202, 303, 404, 505]
+cumulative_trials = 14
+
+[[strategies]]
+id = "w3_idio_mom_14d_168h"
+kind = "idio_momentum"
+role = "btc_residual_momentum_standalone"
+lookback_days = 14
+vol_lookback_days = 14
+rebalance_hours = 168
+
+[[strategies]]
+id = "w3_taker_flow_7d30d_168h"
+kind = "taker_flow_surge"
+role = "abnormal_taker_flow_standalone"
+short_window_days = 7
+long_window_days = 30
+vol_lookback_days = 14
+rebalance_hours = 168
+
+[[strategies]]
+id = "w3_idio_mom_basis_168h"
+kind = "orthogonal_composite"
+role = "residual_mom_plus_unclamped_basis"
+components = ["idio_momentum", "unclamped_basis_carry"]
+momentum_lookback_days = 14
+basis_lookback_days = 7
+vol_lookback_days = 14
+rebalance_hours = 168
+
+[[strategies]]
+id = "w3_orth_triad_168h"
+kind = "orthogonal_composite"
+role = "three_domain_orthogonal_triad"
+components = ["idio_momentum", "unclamped_basis_carry", "taker_flow_surge"]
+momentum_lookback_days = 14
+basis_lookback_days = 7
+short_window_days = 7
+long_window_days = 30
+vol_lookback_days = 14
+rebalance_hours = 168

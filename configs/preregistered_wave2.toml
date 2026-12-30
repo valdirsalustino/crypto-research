@@ -1,0 +1,74 @@
+# Pre-Registered Wave-2 Cross-Sectional Hypotheses (FROZEN — 4-Step Orthogonal Ablation Ladder)
+# Temporal Vault:
+#   IS Window: 2022-01-01T00:00:00Z -> 2025-01-01T00:00:00Z (covers 2022, 2023, 2024)
+#   Warm-up:   2021-11-25T00:00:00Z -> 2021-12-31T23:59:59Z (2021-12-01 archive = 31d = 186 bars)
+#   OOS Vault: 2025-01-01T00:00:00Z -> 2026-12-31T23:59:59Z (HARD LOCKED)
+
+[vault]
+warmup_start_utc = "2021-11-25T00:00:00Z"
+is_start_utc = "2022-01-01T00:00:00Z"
+is_end_utc = "2025-01-01T00:00:00Z"
+oos_start_utc = "2025-01-01T00:00:00Z"
+oos_end_utc = "2027-01-01T00:00:00Z"
+
+[gates]
+required_positive_is_years = [2022, 2023, 2024]
+min_stress_2x_sharpe = 1.0
+min_stress_2x_pf = 1.20
+max_stress_2x_drawdown_pct = 0.15
+min_stress_2x_t_stat = 2.0
+max_abs_btc_daily_corr = 0.25
+require_zero_liquidations = true
+random_placebo_seeds = [101, 202, 303, 404, 505]
+cumulative_trials = 10
+
+[[strategies]]
+id = "w2_mom_14d_168h_buf14_vt14"
+kind = "vol_adj_momentum"
+role = "buffered_vol_target_momentum"
+lookback_days = 14
+vol_lookback_days = 14
+rebalance_hours = 168
+hold_buffer_rank = 14
+vol_target_ann = 0.14
+vol_target_min_scale = 0.55
+vol_target_max_scale = 1.00
+
+[[strategies]]
+id = "w2_mhmom_14_28d_168h_buf14_vt14"
+kind = "multi_horizon_momentum"
+role = "multi_horizon_buffered_vt_momentum"
+lookback_days_list = [14, 28]
+vol_lookback_days = 14
+rebalance_hours = 168
+hold_buffer_rank = 14
+vol_target_ann = 0.14
+vol_target_min_scale = 0.55
+vol_target_max_scale = 1.00
+
+[[strategies]]
+id = "w2_blend_7c_14m_168h_buf14"
+kind = "carry_mom_blend"
+role = "slow_carry_mom_buffered_static_1x"
+carry_lookback_days = 7
+momentum_lookback_days = 14
+vol_lookback_days = 14
+rebalance_hours = 168
+carry_weight = 0.5
+momentum_weight = 0.5
+hold_buffer_rank = 14
+
+[[strategies]]
+id = "w2_blend_7c_14m_168h_buf14_vt14"
+kind = "carry_mom_blend"
+role = "slow_carry_mom_buffered_vol_target"
+carry_lookback_days = 7
+momentum_lookback_days = 14
+vol_lookback_days = 14
+rebalance_hours = 168
+carry_weight = 0.5
+momentum_weight = 0.5
+hold_buffer_rank = 14
+vol_target_ann = 0.14
+vol_target_min_scale = 0.55
+vol_target_max_scale = 1.00

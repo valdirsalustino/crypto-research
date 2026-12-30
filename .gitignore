@@ -221,3 +221,22 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+
+# Project-specific ignores (local Parquet data lake, raw archive caches, and secret hygiene)
+/data/
+artifacts/*.parquet
+artifacts/series/
+
+# Security-by-principles: never commit credentials, keys, or local env files
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+*credentials*.json
+*secret*.toml
+*secret*.json
+*secret*.yaml
+*secret*.yml

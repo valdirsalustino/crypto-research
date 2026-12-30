@@ -1,0 +1,30 @@
+# Binance USDT-M Futures Regular Tier Baseline ($800 small retail wallet)
+venue_id = "binance_usdtm"
+initial_capital_usd = 800.0
+target_gross_leverage = 1.0
+long_leg_count = 10
+short_leg_count = 10
+top_universe_size = 30
+trailing_volume_days = 30
+min_listing_age_days = 30
+max_single_coin_side_weight = 0.15
+min_order_notional_usd = 10.0
+rebalance_deadband_usd = 10.0
+reduce_only_exempts_min_notional = true
+enforce_exchange_lot_filters = false
+maint_margin_rate_floor = 0.05
+delist_settlement_slippage_mult = 2.0
+
+[baseline_friction]
+name = "baseline_regular"
+maker_fee_bps = 2.0
+taker_fee_bps = 5.0
+slippage_bps = 3.0
+assumed_execution = "taker"
+
+[stress_2x_friction]
+name = "stress_2x"
+maker_fee_bps = 4.0
+taker_fee_bps = 10.0
+slippage_bps = 6.0
+assumed_execution = "taker"

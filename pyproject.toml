@@ -1,0 +1,46 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "crypto-cs"
+version = "0.1.0"
+description = "Cross-sectional crypto perpetual futures quantitative research and backtesting engine"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "httpx>=0.28.0",
+    "numpy>=2.1.0",
+    "pandas>=2.2.3",
+    "polars>=1.18.0",
+    "pyarrow>=18.1.0",
+    "pydantic>=2.10.0",
+    "rich>=13.9.0",
+    "scipy>=1.14.1",
+    "typer>=0.15.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.4",
+    "ruff>=0.8.4",
+]
+
+[project.scripts]
+crypto-cs = "crypto_cs.cli:app"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/crypto_cs"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q --strict-markers"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W", "UP", "B"]
+ignore = ["E501", "B008"]
