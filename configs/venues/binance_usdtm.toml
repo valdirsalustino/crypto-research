@@ -11,7 +11,7 @@ max_single_coin_side_weight = 0.15
 min_order_notional_usd = 10.0
 rebalance_deadband_usd = 10.0
 reduce_only_exempts_min_notional = true
-enforce_exchange_lot_filters = false
+enforce_exchange_lot_filters = true
 maint_margin_rate_floor = 0.05
 delist_settlement_slippage_mult = 2.0
 

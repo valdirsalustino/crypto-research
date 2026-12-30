@@ -41,6 +41,36 @@ def write_data_audit_report(data_root: Path, report_path: Path) -> Path:
     k1_meta = pq.read_metadata(k1_path)
     m4_meta = pq.read_metadata(m4_path)
     fr_meta = pq.read_metadata(fr_path)
+    spot_path = data_root / "curated" / "spot_klines_4h.parquet"
+    spot_filt_path = data_root / "metadata" / "spot_exchange_filters.parquet"
+    spot_line = ""
+    if spot_path.exists():
+        sp_tbl = pq.read_table(spot_path, columns=["symbol"])
+        sp_syms = len(set(sp_tbl["symbol"].to_pylist()))
+        mult_1000 = 0
+        if spot_filt_path.exists():
+            sf_tbl = pq.read_table(spot_filt_path)
+            mult_1000 = sum(1 for m in sf_tbl["base_multiplier"].to_pylist() if float(m) > 1.0)
+        spot_line = (
+            f"- **Matched Binance Spot 4h:** `{sp_tbl.num_rows:,}` rows across `{sp_syms}` matched symbols "
+            f"(`{mult_1000}` with `1000x` bundle normalization)"
+        )
+    by_path = data_root / "curated" / "bybit_klines_4h.parquet"
+    by_filt_path = data_root / "metadata" / "bybit_exchange_filters.parquet"
+    by_fund_path = data_root / "curated" / "bybit_funding_rates.parquet"
+    bybit_line = ""
+    if by_path.exists():
+        by_tbl = pq.read_table(by_path, columns=["symbol"])
+        by_syms = len(set(by_tbl["symbol"].to_pylist()))
+        by_fr_rows = pq.read_metadata(by_fund_path).num_rows if by_fund_path.exists() else 0
+        closed_n = 0
+        if by_filt_path.exists():
+            bf_tbl = pq.read_table(by_filt_path)
+            closed_n = sum(1 for st in bf_tbl["bybit_status"].to_pylist() if st == "Closed")
+        bybit_line = (
+            f"- **Matched Bybit V5 Linear 4h:** `{by_tbl.num_rows:,}` rows across `{by_syms}` matched symbols "
+            f"(`{closed_n}` `Closed` delisted contracts, `funding={by_fr_rows:,}`)"
+        )
 
     rows = cov.to_pylist()
     rows.sort(key=lambda r: (r["min_30d_vol_rank"], -r["peak_30d_quote_vol_usdt"], r["symbol"]))
@@ -54,6 +84,8 @@ def write_data_audit_report(data_root: Path, report_path: Path) -> Path:
         f"- **Symbols Downloaded:** `{len(rows)}` (`{len(is_top30_ever)}` entered Top-30 during `2022–2024` IS)",
         f"- **Delisted / Migrated Contracts Captured:** `{len(delisted)}`",
         f"- **Curated Row Counts:** `klines_4h={k4_meta.num_rows:,}`, `klines_1d={k1_meta.num_rows:,}`, `mark_klines_4h={m4_meta.num_rows:,}`, `funding_rates={fr_meta.num_rows:,}`",
+        *([spot_line] if spot_line else []),
+        *([bybit_line] if bybit_line else []),
         "",
         "## Survivorship & Delisting Caveats",
         "- Candidate discovery enumerated **all historical + active S3 folders** on `data.binance.vision/data/futures/um/monthly/klines/` across 12 spread-out probe months (`2022-01` through `2026-11`), rather than querying today's live tickers.",
@@ -402,6 +434,377 @@ def write_oos_vault_report(
         "random_placebos": [_ser(m) for m in random_placebos],
         "btc_benchmark_baseline": _ser(btc_base),
         "btc_benchmark_0_funding": _ser(btc_0f),
+    }
+    json_path.parent.mkdir(parents=True, exist_ok=True)
+    json_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    return report_path
+
+
+def write_spot_perp_scorecard(
+    *,
+    report_path: Path,
+    json_path: Path,
+    stage_title: str,
+    window_label: str,
+    vault_status_note: str,
+    venue_id: str,
+    perp_leverage: float,
+    code_sha256: str,
+    years_cols: tuple[int, ...],
+    strategy_bundles: list[dict[str, Any]],
+    btc_benchmark_base: PerformanceMetrics,
+    btc_benchmark_nofund: PerformanceMetrics,
+    family_trials: int = 4,
+    global_trials: int = 18,
+) -> Path:
+    """Write Spot-vs-Perp cash-and-carry scorecard (Markdown + JSON) with two-wallet diagnostics."""
+    yr_hdr = " | ".join(str(y) for y in years_cols)
+    yr_sep = " | ".join("---:" for _ in years_cols)
+
+    lines: list[str] = [
+        f"# {stage_title} (`{window_label}`)",
+        "",
+        f"- **Generated (UTC):** `{datetime.now(UTC).isoformat()}`",
+        f"- **Venue Model:** `{venue_id}` (`$800` segregated Spot + Futures wallets, `L_perp={perp_leverage:.1f}x`, live exchange lot filters **ON**)",
+        f"- **Multiple-Testing Trials:** `M_family = {family_trials}`, `M_global = {global_trials}`",
+        f"- **Frozen Codebase SHA-256:** `{code_sha256}`",
+        f"- **Temporal Vault Status:** {vault_status_note}",
+        "",
+        "## 1. Headline Results — Baseline (`42 bps` RT) vs `2x` Stress (`84 bps` RT) vs Blended (`35 bps` RT)",
+        "",
+        f"| Strategy | Mode | Net PnL | Total Ret | Sharpe | Daily PF | 4h MaxDD | Cons. t | DSR(4/18) | BTC Corr | Ann Turn | Cash % | {yr_hdr} | Gate |",
+        f"| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | :---: | ---: | ---: | ---: | {yr_sep} | :---: |",
+    ]
+
+    for b in strategy_bundles:
+        base: PerformanceMetrics = b["baseline"]
+        st2x: PerformanceMetrics = b["stress_2x"]
+        blnd: PerformanceMetrics = b["blended"]
+        gate: GateCheckResult = b["gate"]
+        verdict = "**PASS**" if gate.all_passed else "FAIL"
+
+        for label, m, dsr_g, cash_pct, v_col in (
+            ("Baseline (42bp RT)", base, b["dsr_global_base"], b["cash_parked_pct_base"], ""),
+            ("2x Stress (84bp RT)", st2x, b["dsr_global_2x"], b["cash_parked_pct_2x"], verdict),
+            ("Blended BNB (35bp)", blnd, b["dsr_global_blended"], b["cash_parked_pct_blended"], ""),
+        ):
+            yr_vals = " | ".join(_fmt_usd(m.yearly_net_pnl_usd.get(y, 0.0)) for y in years_cols)
+            dsr_str = f"{m.deflated_sharpe_prob * 100:.0f}% / {dsr_g * 100:.0f}%"
+            lines.append(
+                f"| `{m.strategy_id}` | {label} | {_fmt_usd(m.net_pnl_usd)} | {_fmt_pct(m.total_return_pct)} "
+                f"| {m.sharpe_ann:.2f} | {_fmt_pf(m.pf_daily)} | {_fmt_pct(m.max_dd_4h_pct)} "
+                f"| {m.t_stat_conservative:.2f} | {dsr_str} | {m.corr_daily_pnl_btc:+.3f} "
+                f"| {m.annualized_turnover_x:.1f}x | {_fmt_pct(cash_pct)} | {yr_vals} | {v_col} |"
+            )
+
+    for label, m in (("BTC B&H (w/ Perp Funding)", btc_benchmark_base), ("BTC B&H (0-Fund Spot Eq)", btc_benchmark_nofund)):
+        yr_vals = " | ".join(_fmt_usd(m.yearly_net_pnl_usd.get(y, 0.0)) for y in years_cols)
+        lines.append(
+            f"| `{label}` | Benchmark | {_fmt_usd(m.net_pnl_usd)} | {_fmt_pct(m.total_return_pct)} "
+            f"| {m.sharpe_ann:.2f} | {_fmt_pf(m.pf_daily)} | {_fmt_pct(m.max_dd_4h_pct)} "
+            f"| {m.t_stat_conservative:.2f} | — | {m.corr_daily_pnl_btc:+.3f} "
+            f"| {m.annualized_turnover_x:.1f}x | 0.00% | {yr_vals} | BENCH |"
+        )
+
+    lines.extend(
+        [
+            "",
+            "## 2. Mandatory PnL Decomposition, `0`-Funding Ablation & `+4h` Lag Audit (Baseline)",
+            "",
+            "| Strategy | Basis Price PnL | Funding PnL | Spot Fee | Perp Fee | Total Slip | Net PnL | 0-Fund Net / Sharpe | +4h Lag Net / Sharpe |",
+            "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | :---: | :---: |",
+        ]
+    )
+    for b in strategy_bundles:
+        m: PerformanceMetrics = b["baseline"]
+        nf: PerformanceMetrics = b["ablate_0_funding"]
+        lg: PerformanceMetrics = b["lag_1bar_audit"]
+        lines.append(
+            f"| `{m.strategy_id}` | {_fmt_usd(m.price_pnl_usd)} | {_fmt_usd(m.funding_pnl_usd)} "
+            f"| -{_fmt_usd(b['spot_fee_base'])} | -{_fmt_usd(b['perp_fee_base'])} "
+            f"| -{_fmt_usd(m.slippage_cost_usd)} | {_fmt_usd(m.net_pnl_usd)} "
+            f"| {_fmt_usd(nf.net_pnl_usd)} / {nf.sharpe_ann:.2f} "
+            f"| {_fmt_usd(lg.net_pnl_usd)} / {lg.sharpe_ann:.2f} |"
+        )
+
+    lines.extend(
+        [
+            "",
+            "## 3. Placebo Verification (Worst-Carry Selection & 5-Seed 30d Random Pairs, Baseline)",
+            "",
+            "| Strategy | Strategy Sharpe / Net | Worst-Carry Sharpe / Net | Random 5-Seed Median / Max Sharpe | Random Max Net | Beats Placebos |",
+            "| :--- | :---: | :---: | :---: | ---: | :---: |",
+        ]
+    )
+    for b in strategy_bundles:
+        m: PerformanceMetrics = b["baseline"]
+        wc: PerformanceMetrics = b["worst_carry_placebo"]
+        rands: list[PerformanceMetrics] = b["random_placebos"]
+        rs = sorted(x.sharpe_ann for x in rands)
+        med_s = rs[len(rs) // 2] if rs else 0.0
+        max_s = rs[-1] if rs else 0.0
+        max_p = max((x.net_pnl_usd for x in rands), default=0.0)
+        gate: GateCheckResult = b["gate"]
+        beats = gate.checks["beats_worst_carry_placebo"] and gate.checks["beats_5seed_random_placebo"]
+        lines.append(
+            f"| `{m.strategy_id}` | {m.sharpe_ann:.2f} / {_fmt_usd(m.net_pnl_usd)} "
+            f"| {wc.sharpe_ann:.2f} / {_fmt_usd(wc.net_pnl_usd)} "
+            f"| {med_s:.2f} / {max_s:.2f} | {_fmt_usd(max_p)} | {'PASS' if beats else 'FAIL'} |"
+        )
+
+    lines.extend(
+        [
+            "",
+            "## 4. `$800` Segregated Two-Wallet Execution, Margin Defense & Safety Audit (`2x` Stress)",
+            "",
+            "| Strategy | Orders | Deadband Skips | Min-Not Skips | Int. Xfers | Margin Trims | Delists | Fut Liqs | Min Fut Buf | Max |Unit Delta| |",
+            "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        ]
+    )
+    for b in strategy_bundles:
+        m2: PerformanceMetrics = b["stress_2x"]
+        buf = b["min_fut_buf_2x"]
+        buf_str = "inf" if buf == float("inf") else f"{buf:.2f}x"
+        lines.append(
+            f"| `{m2.strategy_id}` | {m2.orders_executed} | {m2.skipped_deadband_count} "
+            f"| {m2.skipped_min_notional_count} | {b['internal_transfers_2x']} | {b['margin_trims_2x']} "
+            f"| {m2.delist_event_count} | {m2.liquidation_event_count} | {buf_str} "
+            f"| {_fmt_pct(b['max_unit_delta_2x'])} |"
+        )
+
+    lines.extend(["", "## 5. Gate-by-Gate Audit Matrix", ""])
+    for b in strategy_bundles:
+        gate: GateCheckResult = b["gate"]
+        failed = [k for k, v in gate.checks.items() if not v]
+        status = "ALL GATES PASSED" if gate.all_passed else f"FAILED ({', '.join(failed)})"
+        lines.append(f"- **`{gate.strategy_id}`:** {status}")
+
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    report_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    def _ser(m: PerformanceMetrics) -> dict[str, Any]:
+        d = asdict(m)
+        if d["pf_daily"] == float("inf"):
+            d["pf_daily"] = "inf"
+        if d["min_margin_buffer_ratio"] == float("inf"):
+            d["min_margin_buffer_ratio"] = "inf"
+        return d
+
+    payload = {
+        "generated_at_utc": datetime.now(UTC).isoformat(),
+        "stage_title": stage_title,
+        "window_label": window_label,
+        "venue_id": venue_id,
+        "code_sha256": code_sha256,
+        "btc_benchmark_baseline": _ser(btc_benchmark_base),
+        "btc_benchmark_0_funding": _ser(btc_benchmark_nofund),
+        "strategies": [
+            {
+                "strategy_id": b["baseline"].strategy_id,
+                "baseline": _ser(b["baseline"]),
+                "stress_2x": _ser(b["stress_2x"]),
+                "blended": _ser(b["blended"]),
+                "ablate_0_funding": _ser(b["ablate_0_funding"]),
+                "lag_1bar_audit": _ser(b["lag_1bar_audit"]),
+                "worst_carry_placebo": _ser(b["worst_carry_placebo"]),
+                "random_placebos": [_ser(r) for r in b["random_placebos"]],
+                "cash_parked_pct_base": b["cash_parked_pct_base"],
+                "cash_parked_pct_2x": b["cash_parked_pct_2x"],
+                "margin_trims_2x": b["margin_trims_2x"],
+                "min_fut_buf_2x": "inf" if b["min_fut_buf_2x"] == float("inf") else b["min_fut_buf_2x"],
+                "gate_passed": b["gate"].all_passed,
+                "gate_checks": b["gate"].checks,
+                "gate_details": b["gate"].details,
+            }
+            for b in strategy_bundles
+        ],
+    }
+    json_path.parent.mkdir(parents=True, exist_ok=True)
+    json_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    return report_path
+
+
+def write_cross_venue_scorecard(
+    *,
+    report_path: Path,
+    json_path: Path,
+    stage_title: str,
+    window_label: str,
+    vault_status_note: str,
+    venue_id: str,
+    per_venue_leverage: float,
+    code_sha256: str,
+    years_cols: tuple[int, ...],
+    strategy_bundles: list[dict[str, Any]],
+    btc_benchmark_base: PerformanceMetrics,
+    btc_benchmark_nofund: PerformanceMetrics,
+    family_trials: int = 4,
+    global_trials: int = 22,
+) -> Path:
+    """Write Cross-Exchange Perp Funding Arbitrage scorecard (Markdown + JSON)."""
+    yr_hdr = " | ".join(str(y) for y in years_cols)
+    yr_sep = " | ".join("---:" for _ in years_cols)
+
+    lines: list[str] = [
+        f"# {stage_title} (`{window_label}`)",
+        "",
+        f"- **Generated (UTC):** `{datetime.now(UTC).isoformat()}`",
+        f"- **Venue Model:** `{venue_id}` (`$400` Binance + `$400` Bybit + escrow, `L_venue={per_venue_leverage:.1f}x`, live dual-venue lot filters **ON**)",
+        f"- **Multiple-Testing Trials:** `M_family = {family_trials}`, `M_global = {global_trials}`",
+        f"- **Frozen Codebase SHA-256:** `{code_sha256}`",
+        f"- **Temporal Vault Status:** {vault_status_note}",
+        "",
+        "## 1. Headline Results — Baseline (`33 bps` RT) vs `2x` Stress (`66 bps` RT) vs Blended (`24.5 bps` RT)",
+        "",
+        f"| Strategy | Mode | Net PnL | Total Ret | Sharpe | Daily PF | 4h MaxDD | Cons. t | DSR({family_trials}/{global_trials}) | BTC Corr | Ann Turn | Cash % | {yr_hdr} | Gate |",
+        f"| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | :---: | ---: | ---: | ---: | {yr_sep} | :---: |",
+    ]
+
+    for b in strategy_bundles:
+        base: PerformanceMetrics = b["baseline"]
+        st2x: PerformanceMetrics = b["stress_2x"]
+        blnd: PerformanceMetrics = b["blended"]
+        gate: GateCheckResult = b["gate"]
+        verdict = "**PASS**" if gate.all_passed else "FAIL"
+
+        for label, m, dsr_g, cash_pct, v_col in (
+            ("Baseline (33bp RT)", base, b["dsr_global_base"], b["cash_parked_pct_base"], ""),
+            ("2x Stress (66bp RT)", st2x, b["dsr_global_2x"], b["cash_parked_pct_2x"], verdict),
+            ("Blended 50% (24.5bp)", blnd, b["dsr_global_blended"], b["cash_parked_pct_blended"], ""),
+        ):
+            yr_vals = " | ".join(_fmt_usd(m.yearly_net_pnl_usd.get(y, 0.0)) for y in years_cols)
+            dsr_str = f"{m.deflated_sharpe_prob * 100:.0f}% / {dsr_g * 100:.0f}%"
+            lines.append(
+                f"| `{m.strategy_id}` | {label} | {_fmt_usd(m.net_pnl_usd)} | {_fmt_pct(m.total_return_pct)} "
+                f"| {m.sharpe_ann:.2f} | {_fmt_pf(m.pf_daily)} | {_fmt_pct(m.max_dd_4h_pct)} "
+                f"| {m.t_stat_conservative:.2f} | {dsr_str} | {m.corr_daily_pnl_btc:+.3f} "
+                f"| {m.annualized_turnover_x:.1f}x | {_fmt_pct(cash_pct)} | {yr_vals} | {v_col} |"
+            )
+
+    for label, m in (("BTC B&H (w/ Perp Funding)", btc_benchmark_base), ("BTC B&H (0-Fund Spot Eq)", btc_benchmark_nofund)):
+        yr_vals = " | ".join(_fmt_usd(m.yearly_net_pnl_usd.get(y, 0.0)) for y in years_cols)
+        lines.append(
+            f"| `{label}` | Benchmark | {_fmt_usd(m.net_pnl_usd)} | {_fmt_pct(m.total_return_pct)} "
+            f"| {m.sharpe_ann:.2f} | {_fmt_pf(m.pf_daily)} | {_fmt_pct(m.max_dd_4h_pct)} "
+            f"| {m.t_stat_conservative:.2f} | — | {m.corr_daily_pnl_btc:+.3f} "
+            f"| {m.annualized_turnover_x:.1f}x | 0.00% | {yr_vals} | BENCH |"
+        )
+
+    lines.extend(
+        [
+            "",
+            "## 2. Mandatory PnL Decomposition, `0`-Funding Ablation & `+4h` Lag Audit (Baseline)",
+            "",
+            "| Strategy | Basis Price PnL | Funding PnL | BN Fee | BY Fee | Xfer Fee | Total Slip | Net PnL | 0-Fund Net / Sharpe | +4h Lag Net / Sharpe |",
+            "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: | :---: |",
+        ]
+    )
+    for b in strategy_bundles:
+        m: PerformanceMetrics = b["baseline"]
+        nf: PerformanceMetrics = b["ablate_0_funding"]
+        lg: PerformanceMetrics = b["lag_1bar_audit"]
+        lines.append(
+            f"| `{m.strategy_id}` | {_fmt_usd(m.price_pnl_usd)} | {_fmt_usd(m.funding_pnl_usd)} "
+            f"| -{_fmt_usd(b['bn_fee_base'])} | -{_fmt_usd(b['by_fee_base'])} | -{_fmt_usd(b['xfer_fee_base'])} "
+            f"| -{_fmt_usd(m.slippage_cost_usd)} | {_fmt_usd(m.net_pnl_usd)} "
+            f"| {_fmt_usd(nf.net_pnl_usd)} / {nf.sharpe_ann:.2f} "
+            f"| {_fmt_usd(lg.net_pnl_usd)} / {lg.sharpe_ann:.2f} |"
+        )
+
+    lines.extend(
+        [
+            "",
+            "## 3. Placebo Verification (Inverted Direction & 5-Seed 30d Random Pairs, Baseline)",
+            "",
+            "| Strategy | Strategy Sharpe / Net | Inverted-Dir Sharpe / Net | Random 5-Seed Median / Max Sharpe | Random Max Net | Beats Placebos |",
+            "| :--- | :---: | :---: | :---: | ---: | :---: |",
+        ]
+    )
+    for b in strategy_bundles:
+        m: PerformanceMetrics = b["baseline"]
+        inv: PerformanceMetrics = b["inverted_placebo"]
+        rands: list[PerformanceMetrics] = b["random_placebos"]
+        rs = sorted(x.sharpe_ann for x in rands)
+        med_s = rs[len(rs) // 2] if rs else 0.0
+        max_s = rs[-1] if rs else 0.0
+        max_p = max((x.net_pnl_usd for x in rands), default=0.0)
+        gate: GateCheckResult = b["gate"]
+        beats = gate.checks["beats_inverted_dir_placebo"] and gate.checks["beats_5seed_random_placebo"]
+        lines.append(
+            f"| `{m.strategy_id}` | {m.sharpe_ann:.2f} / {_fmt_usd(m.net_pnl_usd)} "
+            f"| {inv.sharpe_ann:.2f} / {_fmt_usd(inv.net_pnl_usd)} "
+            f"| {med_s:.2f} / {max_s:.2f} | {_fmt_usd(max_p)} | {'PASS' if beats else 'FAIL'} |"
+        )
+
+    lines.extend(
+        [
+            "",
+            "## 4. Split-Collateral Execution, Escrow Transfers & Dual-Venue Safety Audit (`2x` Stress)",
+            "",
+            "| Strategy | Orders | DB Skips | Xfers | Trims | De-Peg Exits | Delists | BN / BY Liqs | Min BN Buf | Min BY Buf | Max |Unit Delta| |",
+            "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | :---: | ---: | ---: | ---: |",
+        ]
+    )
+    for b in strategy_bundles:
+        m2: PerformanceMetrics = b["stress_2x"]
+        bnb = "inf" if b["min_bn_buf_2x"] == float("inf") else f"{b['min_bn_buf_2x']:.2f}x"
+        byb = "inf" if b["min_by_buf_2x"] == float("inf") else f"{b['min_by_buf_2x']:.2f}x"
+        lines.append(
+            f"| `{m2.strategy_id}` | {m2.orders_executed} | {m2.skipped_deadband_count} "
+            f"| {b['transfers_2x']} | {b['margin_trims_2x']} | {b['depeg_exits_2x']} "
+            f"| {m2.delist_event_count} | {b['bn_liqs_2x']} / {b['by_liqs_2x']} "
+            f"| {bnb} | {byb} | {_fmt_pct(b['max_unit_delta_2x'])} |"
+        )
+
+    lines.extend(["", "## 5. Gate-by-Gate Audit Matrix", ""])
+    for b in strategy_bundles:
+        gate: GateCheckResult = b["gate"]
+        failed = [k for k, v in gate.checks.items() if not v]
+        status = "ALL GATES PASSED" if gate.all_passed else f"FAILED ({', '.join(failed)})"
+        lines.append(f"- **`{gate.strategy_id}`:** {status}")
+
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    report_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    def _ser(m: PerformanceMetrics) -> dict[str, Any]:
+        d = asdict(m)
+        if d["pf_daily"] == float("inf"):
+            d["pf_daily"] = "inf"
+        if d["min_margin_buffer_ratio"] == float("inf"):
+            d["min_margin_buffer_ratio"] = "inf"
+        return d
+
+    payload = {
+        "generated_at_utc": datetime.now(UTC).isoformat(),
+        "stage_title": stage_title,
+        "window_label": window_label,
+        "venue_id": venue_id,
+        "code_sha256": code_sha256,
+        "btc_benchmark_baseline": _ser(btc_benchmark_base),
+        "btc_benchmark_0_funding": _ser(btc_benchmark_nofund),
+        "strategies": [
+            {
+                "strategy_id": b["baseline"].strategy_id,
+                "baseline": _ser(b["baseline"]),
+                "stress_2x": _ser(b["stress_2x"]),
+                "blended": _ser(b["blended"]),
+                "ablate_0_funding": _ser(b["ablate_0_funding"]),
+                "lag_1bar_audit": _ser(b["lag_1bar_audit"]),
+                "inverted_placebo": _ser(b["inverted_placebo"]),
+                "random_placebos": [_ser(r) for r in b["random_placebos"]],
+                "cash_parked_pct_base": b["cash_parked_pct_base"],
+                "cash_parked_pct_2x": b["cash_parked_pct_2x"],
+                "transfers_2x": b["transfers_2x"],
+                "margin_trims_2x": b["margin_trims_2x"],
+                "depeg_exits_2x": b["depeg_exits_2x"],
+                "min_bn_buf_2x": "inf" if b["min_bn_buf_2x"] == float("inf") else b["min_bn_buf_2x"],
+                "min_by_buf_2x": "inf" if b["min_by_buf_2x"] == float("inf") else b["min_by_buf_2x"],
+                "gate_passed": b["gate"].all_passed,
+                "gate_checks": b["gate"].checks,
+                "gate_details": b["gate"].details,
+            }
+            for b in strategy_bundles
+        ],
     }
     json_path.parent.mkdir(parents=True, exist_ok=True)
     json_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")

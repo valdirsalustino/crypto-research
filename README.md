@@ -1,160 +1,196 @@
-# Crypto Cross-Sectional Perpetuals Quantitative Research Engine (`crypto-cs`)
+# Crypto Perpetuals & Market-Neutral Quantitative Research Engine (`crypto-cs`)
 
 > **LLM / Agent Context Notice — Read This File First:**
-> This `README.md` is the canonical institutional memory for this repository. Before proposing new strategies, editing configs, or running backtests, read **Sections 3–6** below so you do **not** repeat already-falsified hypotheses, violate the `2025–2026` Vault disclosure, or hit known Binance data quirks.
+> This `README.md` is the canonical institutional memory for this repository. Before proposing new strategies, editing configs, running backtests, or committing code, read **Sections 3–8** below so you do **not** repeat already-falsified hypotheses, violate the **3-Stage Temporal Vault** disclosure, hit known Binance/Bybit data quirks, or breach **Security by Design**.
 
 ---
 
-## 1. Mission, Capital & Baseline Venue Physics
+## 1. Mission, Capital & Venue Physics
 
-Standalone, 100% deterministic, zero-LLM-cost (`$0`) Python quantitative research and backtesting engine built for **small retail capital (`$800 USD`)** on **Binance USDT-M Perpetual Futures** (parameterized via frozen `VenueConfig` in `configs/venues/binance_usdtm.toml` so alternative venues like Hyperliquid, Bybit, or OKX can be swapped in without changing engine logic).
+Standalone, 100% deterministic, zero-LLM-cost (`$0`) Python quantitative research and backtesting engine built for **small retail capital (`$800 USD`)** across three strictly modeled market-neutral architectures:
 
-- **Target Capital:** `$800 USD` (compounded mark-to-market equity).
-- **Baseline Portfolio Structure:** `1.0x` market-neutral gross (`$400` Long Top-10 + `$400` Short Bottom-10 across dynamic Top-30 liquid USDT-M perps, `~$40`/leg avg).
-- **Leg Weighting:** Inverse-volatility (`|w_i| ∝ 1 / vol_14d` over `84` completed `4h` log returns), iteratively water-fill capped at `15%` of each side (`$60` max single leg on `$800`, preserving exact `Long == Short` neutrality).
-- **Small-Wallet Execution Rules:**
-  - `$10` minimum new-entry order notional and `$10` active-leg rebalance deadband (`|target - current| < $10` skipped -> zero fee/slippage).
-  - Full exits (`target == 0`) always execute via Binance's `reduceOnly=True` `MIN_NOTIONAL` exemption (preventing sub-`$10` zombie dust).
-  - Companion live Binance `/fapi/v1/exchangeInfo` lot-filter audit (`BTCUSDT` `stepSize = 0.001 BTC` [`~$65–$95`], `ETHUSDT` `minNotional = $20`, alts `$5`).
-- **Friction Profiles:**
-  - **Baseline (`Regular Tier Taker`):** `5.0 bps` taker fee + `3.0 bps` slippage = **`8.0 bps`/side** (`16 bps` RT). *(Maker `2.0 bps` tracked in config, not assumed for IS pass/fail).*
-  - **Mandatory `2x` Friction Stress:** `10.0 bps` taker fee + `6.0 bps` slippage = **`16.0 bps`/side** (`32 bps` RT).
-- **Exact Perpetuals Accounting (`4h` Master Clock):**
-  - Signals computed strictly on completed bar `t` (`decision_ts <= T`); orders execute at bar `t+1` `open` ± slippage **after** `T` funding settles on prior positions.
-  - Exact 4-term accounting identity asserted at `1e-10` USD every bar: `net_pnl == price_pnl + funding_pnl - fee_cost - slippage_cost`.
-  - Dynamic `8h` / `4h` / `1h` Binance funding rates valued on `mark_close` inside half-open `(open_ts, decision_ts]`; mandatory `0`-funding counterfactual ablation isolates pure price alpha from carry.
-  - Conservative simultaneous intra-bar cross-margin liquidation check (`mark_low` on Longs + `mark_high` on Shorts vs. `5%` maintenance margin floor).
+1. **Waves 1–3 — Cross-Sectional USDT-M Perpetuals (`configs/venues/binance_usdtm.toml`):** `1.0x` gross (`$400` Long Top-10 + `$400` Short Bottom-10, inverse-vol water-fill capped at `15%`/side, `5 bps` taker + `3 bps` slippage = `8 bps`/side baseline, `16 bps`/side `2x` stress). *Live Binance lot filters now **ON** by default.*
+2. **Wave 4 — Segregated Two-Wallet Same-Asset Spot-vs-Perp Cash-and-Carry (`configs/venues/binance_spot_perp.toml`):** Models Binance Regular Tier **without** institutional Portfolio Margin (`L_perp = 2.5x`, max `71.4%` deployed = `~$571` Long Spot + `-$571` Short Perp backed by `~$229` Futures USDT margin; `0.22` margin-trim floor; exact `lcm` common-lattice `q_spot == -q_perp` quantization; `42 bps` RT baseline / `84 bps` RT `2x` stress / `35 bps` RT blended BNB).
+3. **Wave 5 — Split-Collateral Cross-Exchange Perp Funding Arbitrage (`configs/venues/binance_bybit_perps.toml`):** `$400` Binance USDT-M + `$400` Bybit Linear (`L_venue = 1.5x`, max `$600` matched pair notional; independent per-venue intra-bar Mark-Price liquidation checks; `in_transit_usd` escrow transfers with `4h` cooldown and `$1.00` / `$2.00` flat on-chain fees; causal `6-sigma` tail-squeeze vol cap; `$5M/day` dual-venue liquidity floor; `150 bps` entry / `300 bps` emergency de-peg circuit breakers; `33 bps` RT baseline / `66 bps` RT `2x` stress / `24.5 bps` RT blended).
+
+### Core Accounting & Execution Invariants
+- **Exact `4h` Master Clock:** Signals computed strictly on completed bar `t` (`decision_ts <= T`); orders execute at bar `t+1` `open` ± slippage **after** `T` funding settles on prior positions.
+- **Exact 4-Term Telescoping Identity (`< 1e-9`–`1e-10` USD every bar):** `net_pnl == price_pnl + funding_pnl - fee_cost - slippage_cost` *(in Wave 5, on-chain transfer fees are folded into `fee_cost` and also reported separately)*.
+- **Small-Wallet Rules:** `$10` minimum new-entry notional, `$10` active-leg rebalance deadband, `reduceOnly=True` full-exit exemption, and live exchange lot/step quantization (`BTCUSDT` `stepSize = 0.001` [`~$65–$105`], `ETHUSDT` Binance `$20` / Bybit `0.01` step, alts `$5`).
+- **Mandatory Counterfactuals:** Every strategy evaluation runs Baseline, **`2x` Friction Stress**, **`0`-Funding Ablation**, **`+4h` Execution Lag**, **Inverted/Worst-Direction Placebo**, and **5-Seed Random Placebo** — plus `DSR` multiple-testing adjustment across both family (`M_family`) and cumulative global trials (`M_global`).
 
 ---
 
 ## 2. Runtime Environment, Architecture & Commands
 
 - **Runtime:** WSL2 Ubuntu Python `3.12` (`.venv/bin/python`, managed with `uv`).
-- **Verification Status:** `43/43` `pytest` unit & invariant tests passing (`ruff check src tests` clean, `0` warnings), including Vault Lock firewall tests, bitwise truncation invariance under `100x` future spikes, funding boundary causality, `LUNAUSDT`-style forced delisting settlement, and exact PnL telescoping identities.
+- **Verification Status:** **`60/60` `pytest` unit & invariant tests passing** (`ruff check src tests` clean, `0` warnings), covering legacy Vault Lock + **double-locked 3-Stage Temporal Vault**, Spot `2025+` microsecond & `1000x` normalization, Bybit `10000SATS` (`0.1x`) & `SHIB1000` (`1.0x`) mapping, `8h` funding-cycle alignment guard, segregated two-wallet & split-collateral liquidation audits, `in_transit_usd` escrow accounting, asymmetric single-venue delist settlement, de-peg circuit breakers, bitwise truncation invariance under `100x` future spikes, and exact PnL telescoping identities.
 
 ```bash
-# Environment & tests (run inside WSL2 Ubuntu)
+# Environment & verification (run inside WSL2 Ubuntu)
 uv sync --python /usr/bin/python3.12
 .venv/bin/pytest -v
 .venv/bin/ruff check src tests
 
-# Data ingestion (100% free Binance Public Data, zero API keys)
-.venv/bin/crypto-cs download --min-symbols 70 --max-symbols 85 --concurrency 32
-.venv/bin/crypto-cs download-premium --concurrency 32
+# Zero-API-key public data ingestion (2020-11 -> latest closed UTC 4h bar)
+.venv/bin/crypto-cs download --start-ym 2020-11 --min-symbols 70 --max-symbols 95 --concurrency 32 --refresh-discovery
+.venv/bin/crypto-cs download-premium --start-ym 2020-11 --concurrency 32
+.venv/bin/crypto-cs download-spot --start-ym 2020-11 --concurrency 32
+.venv/bin/crypto-cs download-bybit --start-ym 2020-11 --concurrency 12
 .venv/bin/crypto-cs audit-data
 
-# Strictly IS-only evaluation (OOS vault hard-blocked by MarketDataPortal)
+# Legacy Waves 1-3 (IS 2022-2024 only; OOS vault locked)
 .venv/bin/crypto-cs run-is --wave-config configs/preregistered_wave1.toml
 .venv/bin/crypto-cs run-is --wave-config configs/preregistered_wave2.toml
 .venv/bin/crypto-cs run-is --wave-config configs/preregistered_wave3.toml
+
+# Wave 4 Spot-vs-Perp Cash-and-Carry (3-Stage Vault: Train -> Validation -> Holdout)
+.venv/bin/crypto-cs run-spot-perp-train --venue-config configs/venues/binance_spot_perp.toml --wave-config configs/preregistered_wave4_spot_perp.toml
+.venv/bin/crypto-cs unlock-spot-perp-validation --strategy-id w4_sp_majors_btc_eth_k2 --allow-vault-validation
+.venv/bin/crypto-cs unlock-spot-perp-holdout --strategy-id w4_sp_majors_btc_eth_k2 --allow-vault-holdout
+
+# Wave 5 Cross-Venue Perp Funding Arbitrage (Binance USDT-M vs Bybit Linear; Train only unless certified)
+.venv/bin/crypto-cs run-cross-venue-train --venue-config configs/venues/binance_bybit_perps.toml --wave-config configs/preregistered_wave5_cross_venue.toml
 ```
 
 ### Repository Map
-- `configs/venues/binance_usdtm.toml` — Frozen `$800` Binance USDT-M venue physics.
-- `configs/preregistered_wave{1,2,3}.toml` — Frozen pre-registered hypothesis tables (`14` cumulative IS strategies).
-- `src/crypto_cs/vault.py` — Hard IS/OOS Temporal Vault firewall (`VaultLockError`, `VaultToken`, SHA-256 codebase hash, append-only `artifacts/vault_access_audit.jsonl`).
-- `src/crypto_cs/data/` — S3 anti-survivorship symbol discovery (`discovery.py`), hybrid `data.binance.vision` + FAPI downloader (`downloader.py`), strict PyArrow schemas (`schemas.py`), Vault-enforced `4h` `AlignedPanel` portal (`portal.py`), causal trailing-30d Top-30 selector (`universe.py`).
-- `src/crypto_cs/engine/` — Inverse-vol water-filling + hysteresis + basket vol-scaling (`weights.py`), `$10` deadband + `reduceOnly` + exchange lot quantization (`rebalance.py`), perpetual accounting & margin checks (`accounting.py`), `4h` causal simulator (`simulator.py`).
-- `src/crypto_cs/strategies/` — `funding_carry.py`, `vol_adj_momentum.py`, `short_term_reversal.py`, `carry_mom_blend.py`, `multi_horizon_momentum.py`, `idio_momentum.py`, `taker_flow.py`, `unclamped_basis.py`, `orthogonal_composite.py`, `placebos.py`.
-- `src/crypto_cs/evaluation/` — Metrics + Newey-West HAC `t_stat` + Bailey–López de Prado Deflated Sharpe Ratio (`metrics.py`), Hard IS Gate evaluator (`gates.py`), Markdown/JSON reporters (`reporting.py`).
-- `artifacts/` — Saved reports: `data_audit_report.md`, `wave1_is_scorecard.md`, `wave1_is_scorecard_lev1.5x.md`, `wave2_is_scorecard.md`, `wave3_is_scorecard.md`, `oos_vault_report_w3_idio_mom_14d_168h.md`, `vault_access_audit.jsonl`.
+- `configs/venues/` — `binance_usdtm.toml`, `binance_spot_perp.toml`, `binance_bybit_perps.toml`.
+- `configs/` — Frozen pre-registered wave tables: `preregistered_wave{1,2,3}.toml`, `preregistered_wave4_spot_perp.toml`, `preregistered_wave5_cross_venue.toml`.
+- `src/crypto_cs/vault.py` — Hard Temporal Vault firewalls (`VaultLockError`, `VaultToken`, legacy IS/OOS lock + double-locked **3-Stage Vault**: `Train <= 2024-01-01`, `Validation <= 2025-07-01`, `Holdout > 2025-07-01`, SHA-256 codebase hash, append-only `artifacts/vault_access_audit.jsonl`).
+- `src/crypto_cs/data/` — `discovery.py`, `downloader.py` (Binance Perp + Premium), `spot_downloader.py` (Binance Spot `4h`), `bybit_downloader.py` (Bybit V5 Linear `Trading` + `Closed`), `schemas.py`, `portal.py` (`AlignedPanel`, `SpotPerpAlignedPanel`, `CrossVenueAlignedPanel`), `universe.py`.
+- `src/crypto_cs/engine/` — `simulator.py`, `spot_perp_simulator.py`, `cross_venue_simulator.py`, `weights.py`, `rebalance.py`, `accounting.py`.
+- `src/crypto_cs/strategies/` — Waves 1–3 cross-sectional modules + `spot_perp_carry.py` + `cross_venue_carry.py` + `placebos.py`.
+- `src/crypto_cs/evaluation/` — `metrics.py` (Sharpe, Daily PF, `4h` MaxDD, Newey-West HAC `t`, DSR), `gates.py` (`evaluate_is_gates`, `evaluate_spot_perp_gates`, `evaluate_cross_venue_gates`), `reporting.py`.
+- `artifacts/` — Saved Markdown/JSON scorecards, gate certificates (`train_gate_certificate.json`, `validation_gate_certificate.json`), `data_audit_report.md`, and append-only `vault_access_audit.jsonl`.
 
 ---
 
 ## 3. Local Parquet Data Lake & Verified Exchange Quirks
 
-Local gitignored Parquet lake (`data/curated/`, `data/metadata/`) spans **`2021-12-01 → 2026-12-30 UTC`** (`74` historical + active crypto USDT-M perpetuals; `65` entered Top-30 during `2022–2024` IS):
-- `klines_4h.parquet` (`650,633` rows — includes `taker_buy_quote_usdt`, **`0` missing `4h` bars across all `65` IS coins**),
-- `klines_1d.parquet` (`108,456` rows),
-- `mark_klines_4h.parquet` (`649,932` rows — Mark Price for funding & intra-bar liquidation checks),
-- `premium_klines_4h.parquet` (`636,410` rows — signed unclamped continuous `4h` perpetual-vs-spot basis),
-- `funding_rates.parquet` (`383,719` rows — exact `8h`/`4h`/`1h` settlements snapped within `±30s`),
-- `universe_coverage.parquet` & `exchange_filters.parquet`.
+Local gitignored Parquet lake (`data/curated/`, `data/metadata/`, `data/raw_zips/`, `data/raw_bybit/`) spans **`2020-11-01 → 2026-12-30 UTC`**:
+- **Binance USDT-M Perps (`97` historical + active crypto symbols, `10` delisted/migrated):** `klines_4h.parquet` (`906,363` rows), `klines_1d.parquet` (`151,043` rows), `mark_klines_4h.parquet` (`904,755` rows), `premium_klines_4h.parquet`, `funding_rates.parquet` (`526,096` rows).
+- **Binance Spot (`82` matched symbols, `4` with `1000x` bundle map):** `spot_klines_4h.parquet` (`868,207` rows, `0` price-parity anomalies across all `69` Train pairs), `spot_exchange_filters.parquet`.
+- **Bybit V5 Linear (`97/97` matched symbols, `11` `Closed` delisted contracts):** `bybit_klines_4h.parquet` (`804,544` rows), `bybit_mark_klines_4h.parquet` (`804,560` rows), `bybit_funding_rates.parquet` (`477,792` rows, **`0` Train price-parity warnings**), `bybit_exchange_filters.parquet`.
 
 ### Verified Data Quirks (Already Handled — Do Not Re-Discover)
-1. **Anti-Survivorship Delisted Contracts Included (`10`):** `LUNAUSDT` (halted `2022-05-12`), `FTTUSDT` (`2022-11-14`), `WAVESUSDT` (`2024-06-11`), `RNDRUSDT` (`2024-07-16`), `MATICUSDT` (`2024-09-04`), `FTMUSDT` (`2025-01-06`), `STMXUSDT` (`2025-02-21`), `EOSUSDT` (`2025-05-21`), `MKRUSDT` (`2025-09-08`), `PNUTUSDT` (`2026-12-01`). Never stitched across ticker migrations; open positions trigger `FORCED_DELIST_SETTLEMENT`.
-2. **Binance Post-Delisting Zombie Candles:** `data.binance.vision` continues emitting flat zero-trade candles (`trade_count == 0`, constant `close`) for delisted contracts (`WAVESUSDT`, `FTMUSDT`) through `2026-11`. `AlignedPanel.is_tradable_bar()` strictly requires `trade_count > 0`.
-3. **`2022-02` & `2022-04` Monthly Archive Bug:** `data.binance.vision` monthly CSVs omit `2022-02-26..28` (`18` bars) and `2022-04-01..02` (`12` bars) on ~18 coins (`SOL`, `XRP`, `LUNA`, `FTM`, etc.). `downloader.py` auto-patches interior gaps from `daily/` ZIPs.
-4. **TradFi Perps Excluded:** Binance listed equity/commodity USDT-M perps in `2025–2026` (`XAU`, `XAG`, `PAXG`, `QQQ`, `NVDA`, `MU`, `SOXL`, `SOXS`, `SNDK`, `SKHYNIX`, `SPCX`, `CL`, `KORU`); excluded via `EXCLUDED_SYMBOLS` in `discovery.py`.
-5. **Earliest Viable USDT-M History (`2021-01`, NOT `2018–2020`):** Verified on `data.binance.vision`: Binance USDT-M had `0` monthly archives in `2018–2019-09`, only `8` major contracts in `2020-01`, `14` in `2020-07`, and reached `23–26+` major contracts (`~30+` exchange-wide) starting **`2021-01`**.
-6. **Open Interest `metrics` Archive Format:** `futures/um/monthly/metrics` returns `404` on `data.binance.vision` — OI/positioning metrics exist only as `daily/metrics` (`~135k` daily ZIPs across 74 symbols over 5 years).
-7. **Funding-Rate Deadzone Clamp:** Binance clamps settled `fundingRate` to `+0.01%` (`0.0001`) whenever perp-spot premium lies inside `[-0.04%, +0.06%]`, flattening ~65% of `2022–2023` funding observations into ties (`premium_klines_4h.parquet` provides the unclamped continuous basis).
+1. **Anti-Survivorship Delisted Contracts (`10` Binance / `11` Bybit `Closed`):** `LUNAUSDT` (halted `2022-05-12`; never stitched to `LUNA2USDT` on either Binance or Bybit), `FTTUSDT` (`2022-11-14`), `WAVESUSDT` (`2024-06-11`; remained `Trading` on Bybit), `XMRUSDT` (delisted Binance `2024-02`; remained `Trading` on Bybit), `RNDRUSDT` (`2024-07-16`), `MATICUSDT` (`2024-09-04`), `FTMUSDT` (`2025-01-06`), `STMXUSDT` (`2025-02-21`), `EOSUSDT` (`2025-05-21`), `MKRUSDT` (`2025-09-08`), `PNUTUSDT` (`2026-12-01`).
+2. **Binance Post-Delisting Zombie Candles:** `data.binance.vision` emits flat zero-trade candles (`trade_count == 0`) post-delisting; `is_tradable_bar()` strictly requires `trade_count > 0`.
+3. **`2022-02` & `2022-04` Monthly Archive Bug:** Interior missing bars auto-patched from `daily/` ZIPs.
+4. **TradFi Perps Excluded:** Equity/commodity perps (`XAU`, `XAG`, `PAXG`, `QQQ`, `NVDA`, `MU`, `SOXL`, `SOXS`, `SNDK`, `SKHYNIX`, `SPCX`, `CL`, `KORU`) excluded via `EXCLUDED_SYMBOLS`.
+5. **Earliest Viable USDT-M History (`2021-01`, NOT `2018–2020`):** `< 15` major USDT-M contracts existed before `2021-01`.
+6. **Funding-Rate Deadzone Clamp:** Binance clamps settled `fundingRate` to `+0.01%/8h` (`+10.95%` APR) whenever perp-spot premium lies inside `[-0.04%, +0.06%]`.
+7. **Binance Spot `2025-01+` Microsecond Timestamps:** Public Spot archives switched from 13-digit milliseconds to 16-digit microseconds in `2025-01`; `spot_downloader.py` auto-converts (`raw_ts >= 1e14 -> raw_ts // 1000`).
+8. **Contract-Multiplier & Ticker Aliases:**
+   - Binance Spot vs Perp: `1000SHIBUSDT`, `1000PEPEUSDT`, `1000BONKUSDT`, `1000LUNCUSDT` normalized via `base_multiplier = 1000.0` (`1000SATSUSDT` is native `1.0` on Spot).
+   - Bybit V5 vs Binance Perp: `1000SHIBUSDT ↔ SHIB1000USDT` (`base_multiplier = 1.0`) and **`1000SATSUSDT ↔ 10000SATSUSDT` (`base_multiplier = 0.1`)**.
+9. **Bybit V5 Historical Metadata & API Limits:** Querying `/v5/market/instruments-info?category=linear` with **both** `status=Trading` and `status=Closed` (`nextPageCursor`) yields official historical filters for delisted pairs. Hyperliquid only launched `2023-05` (no `2021–2023` `4h` candles), and OKX V5 does not serve `2021` funding history.
+10. **Open Interest `metrics` Format (Untapped Future Track):** `futures/um/monthly/metrics` returns `404` on `data.binance.vision`; historical OI lives exclusively in `daily/metrics`.
 
 ---
 
-## 4. Complete Experimental Record (Waves 1–3 IS + One-Shot OOS Vault Audit)
+## 4. Complete Experimental Record (Waves 1–5)
 
-### Hard IS Pass/Fail Gates (`2022-01-01 → 2024-12-31 UTC`, `$800` Capital, `1.0x` Gross)
-All 6 conditions required simultaneously: (1) positive net PnL in **all 3 IS calendar years** (`2022` bear, `2023` chop, `2024` bull), (2) under **`2x` friction stress (`16 bps`/side)**: Sharpe `>= 1.00`, Daily PF `>= 1.20`, `4h` MaxDD `<= 15.0%`, conservative `min(t_IID, t_NW_HAC) >= 2.00` *(note: over 3.00 years, `t >= 2.00` mathematically requires `2x`-stress Sharpe `>= 1.16`)*, (3) `|corr(daily_pnl, BTC_ret)| < 0.25`, (4) zero liquidations, (5) beats inverted-sign and 5-seed random cross-sectional rank placebos.
+### 4.1 Waves 1–3 — Cross-Sectional USDT-M Perpetuals (`2022–2024` IS + One-Shot `2025–2026` OOS)
+*(All 14 pre-registered cross-sectional strategies failed the `2022–2024` Hard IS Gates under `2x` stress; see git history / `artifacts/wave{1,2,3}_is_scorecard.md` for full table. Key highlights below.)*
 
-### 4.1 All 14 Pre-Registered In-Sample Strategies (`2022–2024`, `1.0x` Max Gross)
+| Wave | Strategy ID | Base Net / Sharpe | `2x` Stress Net / Sharpe (`t`) | `2x` 4h MaxDD | 2022 / 2023 / 2024 (Base) | Gate |
+| :---: | :--- | :---: | :---: | :---: | :---: | :---: |
+| **W3** | **`w3_idio_mom_14d_168h`** *(Best IS)* | `+$702.86` / `1.22` | `+$510.74` / `0.98` (`1.69`) | `25.5%` | `+$127 / +$203 / +$373` | FAIL |
+| **W3** | `w3_orth_triad_168h` | `+$570.80` / `1.10` | `+$400.48` / `0.85` (`1.48`) | `24.2%` | `+$103 / +$110 / +$358` | FAIL |
+| **W1** | `cs_vol_adj_mom_14d_168h` | `+$546.77` / `1.03` | `+$413.75` / `0.84` (`1.45`) | `21.1%` | `+$100 / +$120 / +$327` | FAIL |
+| **W1** | `cs_funding_carry_7d_72h` | `+$154.59` / `0.42` | `+$47.10` / `0.20` (`0.34`) | `23.6%` | `-$83 / +$23 / +$214` | FAIL |
+| **W1** | `cs_short_term_rev_24h` | `-$602.17` / `-2.55` | `-$666.82` / `-4.36` (`-7.55`) | `83.4%` | `-$384 / -$135 / -$83` | FAIL |
 
-| Wave | Strategy ID | Base Net / Sharpe | `2x` Stress Net / Sharpe (`t`) | `2x` PF / 4h MaxDD | `0`-Fund Sharpe | Inv / Rand-Max Sharpe | 2022 / 2023 / 2024 (Base) | BTC Corr | IS Gate |
-| :---: | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **W1** | `cs_vol_adj_mom_14d_168h` | `+$546.77` / `1.03` | `+$413.75` / `0.84` (`1.45`) | `1.13` / `21.1%` | `0.97` | `-1.38` / `+0.11` | `+$100 / +$120 / +$327` | `+0.035` | FAIL |
-| **W1** | `cs_carry_mom_blend_72h` | `+$427.28` / `0.92` | `+$163.31` / `0.45` (`0.77`) | `1.05` / `27.4%` | `0.50` | `-2.10` / `-0.58` | `+$183 / -$35 / +$279` | `-0.011` | FAIL |
-| **W1** | `cs_vol_adj_mom_7d_72h` | `+$229.84` / `0.54` | `-$5.82` / `0.08` (`0.14`) | `1.00` / `35.7%` | `0.47` | `-1.38` / `-0.58` | `+$147 / +$93 / -$11` | `+0.003` | FAIL |
-| **W1** | `cs_funding_carry_7d_72h` | `+$154.59` / `0.42` | `+$47.10` / `0.20` (`0.34`) | `1.02` / `23.6%` | `-0.03` | `-1.24` / `-0.58` | `-$83 / +$23 / +$214` | `+0.000` | FAIL |
-| **W1** | `cs_funding_carry_3d_24h` | `-$56.76` / `-0.05` | `-$270.28` / `-0.69` (`-1.20`) | `0.89` / `48.9%` | `-0.72` | `-1.56` / `-1.98` | `-$69 / -$50 / +$62` | `-0.023` | FAIL |
-| **W1** | `cs_short_term_rev_24h` | `-$602.17` / `-2.55` | `-$666.82` / `-4.36` (`-7.55`) | `0.48` / `83.4%` | `-2.68` | `-1.61` / `-1.98` | `-$384 / -$135 / -$83` | `+0.032` | FAIL |
-| **W2** | `w2_blend_7c_14m_168h_buf14` | `+$398.79` / `0.88` | `+$305.24` / `0.72` (`1.24`) | `1.10` / `16.9%` | `0.43` | `-1.60` / `+0.51` | `-$16 / +$109 / +$305` | `+0.023` | FAIL |
-| **W2** | `w2_mhmom_14_28d_168h_buf14_vt14` | `+$326.30` / `0.83` | `+$250.13` / `0.68` (`1.17`) | `1.10` / `17.6%` | `0.74` | `-0.82` / `+0.44` | `+$38 / +$88 / +$200` | `+0.033` | FAIL |
-| **W2** | `w2_blend_7c_14m_168h_buf14_vt14` | `+$307.80` / `0.82` | `+$236.22` / `0.67` (`1.15`) | `1.09` / `14.7%` | `0.39` | `-1.48` / `+0.44` | `-$7 / +$107 / +$208` | `-0.004` | FAIL |
-| **W2** | `w2_mom_14d_168h_buf14_vt14` | `+$269.56` / `0.72` | `+$186.82` / `0.54` (`0.93`) | `1.07` / `21.0%` | `0.61` | `-1.09` / `+0.44` | `+$129 / +$31 / +$109` | `+0.013` | FAIL |
-| **W3** | **`w3_idio_mom_14d_168h`** | **`+$702.86` / `1.22`** | **`+$510.74` / `0.98` (`1.69`)** | `1.15` / `25.5%` | **`1.14`** | **`-1.59` / `+0.11`** | **`+$127 / +$203 / +$373`** | `+0.025` | FAIL |
-| **W3** | `w3_orth_triad_168h` | `+$570.80` / `1.10` | `+$400.48` / `0.85` (`1.48`) | `1.13` / `24.2%` | `0.78` | `-1.48` / `+0.11` | `+$103 / +$110 / +$358` | `+0.064` | FAIL |
-| **W3** | `w3_idio_mom_basis_168h` | `+$460.91` / `0.95` | `+$285.73` / `0.67` (`1.16`) | `1.09` / `20.1%` | `0.56` | `-1.21` / `+0.11` | `+$89 / +$142 / +$230` | `+0.093` | FAIL |
-| **W3** | `w3_taker_flow_7d30d_168h` | `+$140.04` / `0.40` | `+$7.80` / `0.10` (`0.18`) | `1.00` / `32.1%` | `0.33` | `-1.08` / `+0.11` | `+$163 / -$110 / +$87` | `+0.022` | FAIL |
-| **Bench** | `BTC B&H (w/ Perp Funding)` | `+$612.30` / `0.62` | — | `1.08` / `69.6%` | `0.70` | — | `-$537 / +$403 / +$746` | `+0.897` | BENCH |
+**One-Shot `2025–2026` OOS Check (`w3_idio_mom_14d_168h`, `artifacts/oos_vault_report_w3_idio_mom_14d_168h.md`):**
+- `1.0x` Baseline: `+$113.15` (`0.46` Sharpe, `18.2%` MaxDD; `2025 +$274 / 2026 -$161`).
+- `1.0x` `2x` Stress: `+$10.23` (`0.13` Sharpe, `22.9%` MaxDD).
+- `1.0x` Live Binance Lot Filters: **`+$21.12` (`0.16` Sharpe, `22.4%` MaxDD)** — `BTCUSDT` `0.001 BTC` step floor broke `$800` 20-leg neutrality. **Not deployable.**
 
-*(Every strategy had `0` liquidations across `2022–2024`; Wave-1 `1.5x` gross audit in `artifacts/wave1_is_scorecard_lev1.5x.md` scaled PnL without improving Sharpe while pushing MaxDD to `29%–47%`.)*
+---
 
-### 4.2 One-Shot Out-of-Sample Vault Audit (`2025-01-01 → 2026-12-30 UTC`)
+### 4.2 Wave 4 — Segregated Two-Wallet Same-Asset Spot-vs-Perp Cash-and-Carry (`M_family = 4`, `M_global = 18`)
 
-> **Vault Disclosure (`artifacts/vault_access_audit.jsonl`):** The `2025–2026` Vault was unlocked **once** under explicit user override (`--allow-vault-oos --human-override-reason`) to verify whether our best IS signal (`w3_idio_mom_14d_168h`, `DSR(14) = 65.0%` baseline / `48.0%` `2x` stress) persisted live. **Do NOT re-tune cross-sectional momentum against `2025–2026`!**
+#### Stage-0 Train Scorecard (`2021-01-01 → 2023-12-31 UTC`, Live Lot Filters ON)
+| Strategy ID | Base Net / Sharpe (`42 bp`) | `2x` Stress Net / Sharpe (`84 bp`, `t`) | `2x` PF / MaxDD | Ann Turn | Cash % | `2021 / 2022 / 2023` (`2x`) | Min Fut Buf | Train Gate |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`w4_sp_majors_btc_eth_k2`** | **`+$226.40` / `7.48`** | **`+$212.43` / `6.86` (`5.64`)** | **`10.60` / `1.08%`** | **`4.8x`** | `54.2%` | `+$193 / -$1.14 / +$20.25` | **`3.87x`** | **PASS (14/14)** |
+| `w4_sp_top20_hyst_k3` | `+$349.56` / `6.39` | `+$263.98` / `4.94` (`4.58`) | `3.78` / `1.85%` | `23.7x` | `51.9%` | `+$243 / $0.00 / +$20.74` | `1.13x` | FAIL (`buf < 2x`) |
+| `w4_sp_top15_hyst_k2` | `+$331.29` / `6.17` | `+$229.44` / `4.34` (`4.26`) | `2.96` / `2.29%` | `29.2x` | `54.7%` | `+$212 / $0.00 / +$17.45` | `1.13x` | FAIL (`buf < 2x`) |
+| `w4_sp_top15_always_in_k2` | `+$364.86` / `6.85` | `+$248.99` / `4.73` (`4.57`) | `2.60` / `2.97%` | `32.0x` | `0.0%` | `+$225 / -$25.81 / +$49.65` | `2.05x` | FAIL (`2022` floor) |
+| `BTC B&H (0-Fund Spot Eq)` | `+$368.73` / `0.52` | — | `1.03` / `77.11%` | `0.3x` | `0.0%` | `+$476 / -$820 / +$712` | — | BENCH |
 
-| Variant (`w3_idio_mom_14d_168h` Frozen) | OOS Net PnL | Total Ret / CAGR | Sharpe (`t`) | Daily PF | 4h MaxDD | BTC Corr | `2025` | `2026` |
-| :--- | ---: | :---: | :---: | ---: | ---: | ---: | ---: | ---: |
-| `1.0x` Baseline (`5+3 bps`) | `+$113.15` | `+14.1%` / `6.9%` | `0.46` (`0.65`) | `1.05` | `18.17%` | `-0.174` | `+$274.36` | `-$161.21` |
-| `1.0x` `2x` Stress (`10+6 bps`) | `+$10.23` | `+1.3%` / `0.6%` | `0.13` (`0.18`) | `1.00` | `22.92%` | `-0.172` | `+$218.99` | `-$208.76` |
-| `1.0x` `0`-Funding Ablation | `+$64.79` | `+8.1%` / `4.0%` | `0.31` (`0.43`) | `1.03` | `20.15%` | `-0.180` | `+$264.55` | `-$199.76` |
-| `1.0x` Live Binance Lot Filters (`0.001 BTC`) | `+$21.12` | `+2.6%` / `1.3%` | `0.16` (`0.23`) | `1.01` | `22.37%` | `-0.216` | `+$230.45` | `-$209.33` |
-| `1.0x` `+4h` Execution Lag | `-$5.89` | `-0.7%` / `-0.4%` | `0.07` (`0.10`) | `1.00` | `22.98%` | `-0.173` | `+$183.44` | `-$189.33` |
-| `0.65x` Gross Baseline | `+$31.58` | `+4.0%` / `2.0%` | `0.22` (`0.31`) | `1.02` | `14.54%` | `-0.158` | `+$157.54` | `-$125.95` |
-| Inverted-Sign Placebo (`-S`) | `-$159.08` | `-19.9%` / `-10.5%` | `-0.52` (`-0.73`) | `0.91` | `33.28%` | `+0.160` | `-$237.34` | `+$78.26` |
-| `BTC B&H (w/ Perp Funding)` | `-$456.64` | `-57.1%` / `-34.6%` | `-0.61` (`-0.86`) | `0.90` | `71.50%` | `+0.972` | `-$97.24` | `-$359.40` |
+#### Complete 6-Year Frozen Track Record — `w4_sp_majors_btc_eth_k2` (`$800` Reset Per Stage, Zero Re-Tuning)
+| Vault Stage | Base Net (`42 bp` RT) | `2x` Stress Net (`84 bp` RT) | `2x` Sharpe (`t`) / MaxDD | Cash % | `BTC B&H (0-Fund Spot Eq)` | Stage Gate |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Train (`2021–2023`)** | **`+$226.40`** (`21: +$201 / 22: +$0.39 / 23: +$25`) | **`+$212.43`** | **`6.86` (`5.64`) / `1.08%`** | `54.2%` | `+$368.73` (`77.1%` DD) | **PASS (14/14)** |
+| **Validation (`2024–2025 H1`)** | **`+$62.31`** (`24: +$58.06 / 25H1: +$4.25`) | **`+$54.32`** | **`7.67` (`5.36`) / `0.58%`** | `38.2%` | `+$1,223.98` (`30.7%` DD) | **PASS (14/14)** |
+| **Final Holdout (`2025 H2–2026`)** | **`$0.00`** (`25H2: $0 / 26: $0`) | **`$0.00`** | `0.00` / **`0.00%`** | **`100.0%`** | **`-$437.16`** (`66.4%` DD) | CASH-PARKED* |
 
-**Verdict:** `w3_idio_mom_14d_168h` had genuine economic alpha across **4 straight years (`2022 +$127`, `2023 +$203`, `2024 +$373`, `2025 +$274`)** and beat BTC (`-$457`) and Inverted-Sign (`-$159`) OOS, **but decayed sharply in `2026` (`-$161` base / `-$209` `2x` stress)** as cross-sectional momentum flipped to mean-reversion (`Inverted +$78`). At `0.13` `2x`-stress Sharpe and `0.16` live Binance lot-filter Sharpe (`+$21` over 2 years, `22.4%` DD), it is **NOT deployable for live `$800` capital**.
+*\*Holdout missed the `> $0` active-profit gate solely because BTC/ETH `7d` funding stayed below `15%` APR throughout the `2025 H2–2026` bear market, causing the regime gate to park `100%` in cash (`0` trades, `0%` DD) while Worst-Carry lost `-$283.20` (`-4.68` Sharpe), best random seed lost `-$26.50` (`-2.36` Sharpe), and BTC fell `-$437.16` (`-54.6%`). Across **all 6 calendar years**, Baseline had **`0` negative years, `0` liquidations, `0.00%` unit delta drift, and `1.08%` worst `4h` MaxDD**.*
+
+---
+
+### 4.3 Wave 5 — Split-Collateral Cross-Exchange Perp Funding Arbitrage (`Binance` vs `Bybit`, `Train 2021–2023`, `M_family = 4`, `M_global = 22`)
+| Strategy ID | Base Net / Sharpe (`33 bp`) | `2x` Stress Net / Sharpe (`66 bp`) | Blended Net / Sharpe (`24.5 bp`) | Ann Turn | `2x` Xfers | Cash % | Min BN / BY Buf | Train Gate |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `w5_xv_top30_hyst_k2_vc` | `+$119.87` / `2.92` | `-$72.26` / `-1.61` | **`+$161.70` / `3.93`** | `66.6x` | `42` | `37.0%` | `8.51x / 4.06x` | FAIL (friction) |
+| `w5_xv_top50_hyst_k3_vc` | `+$96.64` / `2.81` | `-$50.96` / `-1.28` | **`+$129.90` / `3.70`** | `61.4x` | `27` | `28.9%` | `6.91x / 2.41x` | FAIL (friction) |
+| `w5_xv_top50_fast8h_k2_vc` | `+$35.90` / `0.75` | `-$204.98` / `-3.98` | `+$105.28` / `2.20` | `121.6x` | `34` | `41.2%` | `8.04x / 4.94x` | FAIL (friction) |
+| `w5_xv_top30_always_in_k2` | `+$38.47` / `0.52` | `-$162.13` / `-1.97` | `+$78.90` / `1.04` | `79.9x` | `71` | `0.0%` | `5.33x / 2.88x` | FAIL (friction) |
+
+**Diagnosis:** Genuine pure-funding edge confirmed (`w5_xv_top30_hyst_k2_vc`: `+$294.54` gross funding, `DSR = 100%`, **`+12.72` Sharpe spread** vs. inverted-direction placebo `-9.80` / `-$354.50`, `0` liquidations on both venues thanks to the `6-sigma` vol cap). It failed `2x` stress exclusively due to **`61–122x` turnover + `27–42` on-chain USDT transfer fees** (`~$379` friction at `2x` stress vs `$305` gross edge).
+
+### 4.4 Disclosed Temporal Vault Audit Log (`artifacts/vault_access_audit.jsonl`)
+1. `OOS_VAULT_UNLOCKED_WITH_HUMAN_OVERRIDE` — `w3_idio_mom_14d_168h` (`2025–2026`, `code_sha256=1a933423e215...`).
+2. `VALIDATION_VAULT_UNLOCKED` — `w4_sp_majors_btc_eth_k2` (`2024-01 → 2025-06`, passed certified Train gates, `code_sha256=9ad519d172ef...`).
+3. `HOLDOUT_VAULT_UNLOCKED` — `w4_sp_majors_btc_eth_k2` (`2025-07 → 2026-12`, passed certified Train + Validation gates, `code_sha256=9ad519d172ef...`).
+
+> **Strict Anti-Overfitting Rule:** Do **not** re-tune `w3_idio_mom_14d_168h` or `w4_sp_majors_btc_eth_k2` against `2025–2026`. Both Validation and Holdout remain locked for all future strategies (Wave 5 has **not** touched Validation or Holdout).
 
 ---
 
 ## 5. Falsified Dead Ends (Do NOT Re-Test)
 
-1. **`24h` Cross-Sectional Mean Reversal:** Falsified decisively (`-2.55` Sharpe, negative `-$172` even gross of fees; buying 24h losers catches falling knives).
-2. **High-Turnover `24h–72h` Unbuffered Rebalancing on Retail Taker Fees:** `104x–469x` turnover destroys carry and blend alpha under `8–16 bps`/side friction.
-3. **Rank Hysteresis (`B = 14`) & Static `14%` Basket Vol-Capping on Crypto Momentum:** Saved `$41` in fees while destroying `$322` (`-51%`) of `2024` breakout alpha; in crypto, high cross-sectional dispersion is where breakout winners generate upside skew.
-4. **Static `1.5x` Leverage Scaling:** Scales drawdown proportionally (`29%–47%`) with zero Sharpe improvement.
-5. **Standalone Weekly Cross-Sectional Carry / Unclamped Basis / Taker Flow Surge:** Real positive spreads vs. inverted placebos, but standalone baseline Sharpe ceilings at `~0.40–0.42` (`0.10–0.20` at `2x` stress), and diluting `IdioMom` with them lowered net Sharpe.
-6. **Standalone Weekly `14d` BTC-Residual Momentum (`w3_idio_mom_14d_168h`):** Strongest cross-sectional predictor (`1.22` IS Sharpe, broad `38/64` winning coins), but `2026` crowding/regime decay cut OOS Sharpe by `62%` (`0.46` base / `0.13` `2x` stress / `0.16` live Binance lot filters).
-7. **Backfilling `2018–2020` for Cross-Sectional USDT-M Perps:** Physically impossible (USDT-M breadth `< 15` coins until `2021-01`) and methodologically counterproductive (older retail-era data worsens `2026` non-stationarity).
+1. **`24h` Cross-Sectional Mean Reversal:** `-2.55` Sharpe (negative even gross of fees).
+2. **High-Turnover `24h–72h` Unbuffered Rebalancing on Retail Taker Fees:** `104x–469x` turnover destroys carry and blend alpha.
+3. **Rank Hysteresis (`B = 14`) & Static `14%` Vol-Capping on Crypto Momentum:** Destroyed `-51%` of `2024` breakout alpha.
+4. **Static `1.5x` Leverage Scaling on Cross-Sectional Perps:** Scales drawdown (`29%–47%`) with zero Sharpe improvement.
+5. **Standalone Weekly Cross-Sectional Carry / Unclamped Basis / Taker Flow Surge:** `~0.40` base Sharpe ceiling (`0.10–0.20` `2x` stress).
+6. **Standalone Weekly `14d` BTC-Residual Momentum (`w3_idio_mom_14d_168h`):** Decayed in `2026` (`+$21` over 2y with live lot filters, `22.4%` DD).
+7. **Always-Invested Spot-Perp / Cross-Venue Carry (No Cash-Parking Gate):** Bleeds `-$26` (`2022` Wave-4) to `-$162` (`2x` Wave-5) in bear/compressed regimes.
+8. **Uncapped Altcoin Spot-Perp Carry at `L_perp = 2.5x`:** Short-squeeze margin buffer fell to `1.13x` (`< 2.0x` floor) without a `6-sigma` vol cap.
+9. **Backfilling `2018–2020` for USDT-M Perps:** Breadth `< 15` coins until `2021-01`.
 
 ---
 
-## 6. Recommended Next Research Directions (For New Conversations)
+## 6. Recommended Next Research & `2027` Deployment Steps
 
-Any new strategy family should **move away from unhedged 10-altcoin-vs-10-different-altcoin weekly return prediction** and target structural/mechanical edges with lower variance and cleaner `$800` retail execution:
+1. **Primary Deployable Sleeve (`2027` Live Paper Test — `w4_sp_majors_btc_eth_k2` + Liquid USDT Yield):**
+   - Advance frozen **`w4_sp_majors_btc_eth_k2`** to a mandatory **4-week live paper / minimal-size forward test in `2027`** with **zero parameter changes**.
+   - Because it sits `~60%` of the time (`100%` in bear winters) idle in USDT, park idle cash in flexible liquid yield (`~3.5%–5%` APR) while keeping the `15%` APR carry trigger active for bull-market funding surges (`+25%` in `2021`, `+7.3%` in `2024`, `+3.1%` in `2023`, `1.08%` max DD).
+2. **Track A — Wave-4b (Vol-Capped Altcoin Spot-Perp) & Wave-5b (Low-Turnover Cross-Venue) *(Train `2021–2023` Only)*:**
+   - Apply Wave-5's proven `6-sigma` vol cap to Wave-4 `top15`/`top20` altcoins (which beat majors on `2x` net PnL `+$264` vs `+$212` and stayed `$0.00` in `2022`, failing only `buf = 1.13x`).
+   - Test stricter Wave-5 hysteresis (`entry >= 35–40%` APR, `rotation >= +40%`, `exit <= 0%`, `transfer_imbalance_threshold >= 0.40`) to slash `66x` turnover and `42` transfers down into full `2x` taker profitability.
+3. **Track B — Conditional OI-Flush & Extreme Basis Dislocation (`15m`/`1h`):**
+   - Ingest `daily/metrics` `5m` Open Interest archives to trade exhausted liquidation cascades only when `|basis| > 35–50 bps` and `ΔOI << 0`, capturing orthogonal bear/chop-market alpha while the carry sleeve rests in cash.
+4. **Venue Swap Evaluation:** Benchmark **Hyperliquid** (`$10` uniform min notional, `0.00001 BTC` step, `1.5 bps` maker / `4.5 bps` taker, `1h` unclamped funding) during `2027` live paper trading to eliminate Binance's `0.001 BTC` sizing cliff.
 
-1. **Same-Asset Delta-Neutral Spot-vs-Perp Cash-and-Carry (`Long Spot X + Short Perp X`):**
-   - **Why:** Eliminates cross-coin basis/squeeze risk (targeting `< 3–5%` MaxDD instead of `20–25%`), harvests positive perp funding carry during bull/risk-on regimes, and parks safely in USDT cash/earn when funding compresses or turns negative (`2022` / `2026`).
-   - **Data Needed:** Download free Binance **Spot** `4h` klines (`data.binance.vision/data/spot/monthly/klines/`) matching our existing `futures/um` `klines_4h` + `funding_rates` to model exact spot-perp basis entry/exit costs (`10 bps` spot taker or `0–2 bps` maker / `FDUSD` / VIP / alternative venues).
-2. **Cross-Exchange Perpetual Funding Arbitrage (e.g., Binance vs. Bybit / Hyperliquid):**
-   - **Why:** Captures persistent venue-level funding dislocations on the exact same underlying asset (`Long Perp Venue A + Short Perp Venue B`), eliminating cross-coin variance while keeping `2x` capital efficiency on `$800`.
-3. **Intraday / Structural Event & Liquidation-Cascade Microstructure (Sub-`4h`, Maker-Focused):**
-   - **Why:** Funding-settlement boundary micro-reversals (`00:00`/`08:00`/`16:00 UTC`), listing/delisting mechanics, or extreme perp-spot basis dislocations (`|premium| > 30 bps`) backed by `1m`/`5m` data and passive maker fills (`1.5–2 bps`) rather than `7d` directional price forecasting.
-4. **Alternative Execution Venues for `$800` Wallets (`VenueConfig` Swap):**
-   - Live Binance `BTCUSDT` (`0.001 BTC ≈ $90`) and `ETHUSDT` (`$20`) floors materially degraded `$800` OOS returns (`+$113` -> `+$21`). Evaluate **Hyperliquid** (`$10` uniform min notional, `0.00001 BTC` step, `1.5 bps` maker / `4.5 bps` taker, hourly funding) or **Bybit** once a structurally positive new edge is found.
-5. **Recommended Temporal Protocol Going Forward (`2021-01 → 2026-12` + `2027` Live Paper):**
-   - Because `2025–2026` has 1 disclosed OOS peek, adopt a strict **3-Stage Split**:
-     - **Train (Visible):** `2021-01-01 → 2023-12-31` (`3.0y`: `2021` bull + May crash, `2022` bear, `2023` chop — requires extending downloader back 11 months to `2021-01`).
-     - **Validation (One-Shot Kill Filter — Never Tune Against):** `2024-01-01 → 2025-06-30` (`1.5y`).
-     - **Final Holdout (`2025-07-01 → 2026-12-30`) + Mandatory 4-Week Live Paper Forward Test in `2027`** before risking real capital.
+---
+
+## 7. Security by Design
+
+This repository is engineered to be **public-safe by default** and enforces strict defense-in-depth before any live capital or API keys are ever introduced:
+
+1. **Never Commit Secrets, Credentials, or Local Resources to GitHub:**
+   - **Never** commit `.env`, `.env.*`, API keys/secrets, passphrases, exchange HMAC keys, wallet private keys, seed phrases, SSH/TLS keys (`*.pem`, `*.key`, `*.p12`, `*.pfx`), credential JSONs (`*credentials*.json`), secret configs (`*secret*.toml`/`json`/`yaml`/`yml`), or local database/data dumps (`/data/`, `artifacts/*.parquet`, `artifacts/series/`).
+   - Keep [`.gitignore`](.gitignore) strict and **audit `git status` and `git diff --cached` before every commit** (never run blind `git add -A` on machines with local keys or env files).
+   - If a secret is ever accidentally staged or committed, **rotate/revoke it immediately on the exchange** — deleting it in a later commit does **not** remove it from Git history.
+2. **Zero-Credential Research Plane:**
+   - All data ingestion (`data.binance.vision`, Binance Spot/FAPI public endpoints, Bybit V5 public REST), backtesting, and reporting operate with **`0` API keys and `$0` external LLM/paid data spend**. No credentials are required anywhere in this research codebase.
+3. **Least-Privilege Rules for Future Live / Paper Execution (`2027+`):**
+   - Load credentials exclusively from runtime environment variables or an OS keyring / secret manager — **never** hardcode keys in source files, TOML configs, notebooks, or logs.
+   - Exchange API keys must use **strict least privilege**: **Read + Spot/Futures Trade ONLY**, **Withdrawals DISABLED**, **IP Allowlist ENABLED**, and scoped to a dedicated sub-account capped at target retail capital (`$800`).
+   - Redact headers, signatures, account IDs, and tokens from all stdout logs, exception tracebacks, and saved artifacts.
+4. **Research Integrity & Auditability Controls:**
+   - Hard `VaultLockError` firewall + SHA-256 codebase hashing + append-only `artifacts/vault_access_audit.jsonl` prevent silent leakage or unlogged peeking into locked Validation/Holdout windows.
+   - All dependencies are pinned in `pyproject.toml` / `uv.lock`; all tests run offline against deterministic synthetic fixtures (`pytest`), with no network calls during CI/unit tests.

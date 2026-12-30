@@ -1,0 +1,102 @@
+# Pre-Registered Wave-5 Cross-Exchange Perp Funding Arbitrage (Binance USDT-M vs Bybit Linear)
+# New Strategy Family (M_family = 4; M_global = 22 across Waves 1-5)
+# Strict 3-Stage Temporal Vault:
+#   Warm-up:    2020-11-15T00:00:00Z -> 2020-12-31T23:59:59Z
+#   Train:      2021-01-01T00:00:00Z -> 2024-01-01T00:00:00Z (OPEN: 2021, 2022, 2023)
+#   Validation: 2024-01-01T00:00:00Z -> 2025-07-01T00:00:00Z (LOCKED STAGE 1)
+#   Holdout:    2025-07-01T00:00:00Z -> 2027-01-01T00:00:00Z (DOUBLE-LOCKED STAGE 2)
+
+[vault]
+warmup_start_utc = "2020-11-15T00:00:00Z"
+train_start_utc = "2021-01-01T00:00:00Z"
+train_end_utc = "2024-01-01T00:00:00Z"
+val_start_utc = "2024-01-01T00:00:00Z"
+val_end_utc = "2025-07-01T00:00:00Z"
+holdout_start_utc = "2025-07-01T00:00:00Z"
+holdout_end_utc = "2027-01-01T00:00:00Z"
+
+[gates]
+required_years = [2021, 2022, 2023]
+min_positive_years_count = 2
+min_active_year_pnl_usd = 15.0
+min_baseline_yearly_floor_usd = 0.0
+min_stress_2x_yearly_floor_usd = -8.0
+min_stress_2x_sharpe = 1.0
+min_stress_2x_pf = 1.20
+max_stress_2x_drawdown_pct = 0.06
+min_stress_2x_t_stat = 2.0
+max_abs_btc_daily_corr = 0.20
+max_abs_unit_delta_pct = 0.005
+min_venue_margin_buffer_ratio = 2.0
+require_zero_liquidations = true
+random_placebo_seeds = [101, 202, 303, 404, 505]
+family_trials = 4
+global_trials = 22
+
+[[strategies]]
+id = "w5_xv_top30_hyst_k2_vc"
+kind = "regime_cross_venue_carry"
+role = "core_liquid_top30_2pair_volcap"
+max_pairs = 2
+top_universe_size = 30
+rebalance_hours = 24
+entry_lookback_days = 7
+exit_lookback_days = 3
+entry_spread_apr = 0.20
+exit_spread_apr = 0.02
+rotation_hurdle_apr = 0.20
+require_24h_same_sign = true
+require_basis_confirm = true
+min_entry_basis_bps = -5.0
+use_vol_cap = true
+
+[[strategies]]
+id = "w5_xv_top50_hyst_k3_vc"
+kind = "regime_cross_venue_carry"
+role = "diversified_top50_3pair_volcap"
+max_pairs = 3
+top_universe_size = 50
+rebalance_hours = 24
+entry_lookback_days = 7
+exit_lookback_days = 3
+entry_spread_apr = 0.20
+exit_spread_apr = 0.02
+rotation_hurdle_apr = 0.20
+require_24h_same_sign = true
+require_basis_confirm = true
+min_entry_basis_bps = -5.0
+use_vol_cap = true
+
+[[strategies]]
+id = "w5_xv_top50_fast8h_k2_vc"
+kind = "regime_cross_venue_carry"
+role = "fast_8h_aligned_dislocation_harvester"
+max_pairs = 2
+top_universe_size = 50
+rebalance_hours = 8
+entry_lookback_days = 3
+exit_lookback_days = 2
+entry_spread_apr = 0.30
+exit_spread_apr = 0.05
+rotation_hurdle_apr = 0.25
+require_24h_same_sign = true
+require_basis_confirm = true
+min_entry_basis_bps = -5.0
+use_vol_cap = true
+
+[[strategies]]
+id = "w5_xv_top30_always_in_k2"
+kind = "regime_cross_venue_carry"
+role = "ungated_always_in_ablation_control"
+max_pairs = 2
+top_universe_size = 30
+rebalance_hours = 24
+entry_lookback_days = 7
+exit_lookback_days = 3
+entry_spread_apr = -999.0
+exit_spread_apr = -999.0
+rotation_hurdle_apr = 0.20
+require_24h_same_sign = false
+require_basis_confirm = false
+min_entry_basis_bps = -9999.0
+use_vol_cap = true

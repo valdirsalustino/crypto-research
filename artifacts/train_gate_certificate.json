@@ -1,0 +1,51 @@
+{
+  "all_gates_passed": true,
+  "code_sha256": "9ad519d172efb759b24bb0c2cf34c0d7115ee9a180f4f8aeed3af04a740168e8",
+  "gate_details": {
+    "active_positive_years_stress_2x": 2,
+    "baseline_btc_pnl_corr": 0.0379,
+    "checks": {
+      "beats_5seed_random_placebo": true,
+      "beats_worst_carry_placebo": true,
+      "futures_margin_buffer_ge_2x": true,
+      "market_neutral_btc_corr_lt_0_20": true,
+      "min_active_positive_years": true,
+      "positive_full_cycle_net_pnl": true,
+      "stress_2x_max_dd_le_6pct": true,
+      "stress_2x_pf_ge_1_20": true,
+      "stress_2x_sharpe_ge_1_0": true,
+      "stress_2x_t_stat_ge_2_0": true,
+      "unit_delta_neutral_lt_0_5pct": true,
+      "yearly_baseline_floor_ok": true,
+      "yearly_stress_2x_floor_ok": true,
+      "zero_futures_liquidations": true
+    },
+    "max_random_placebo_sharpe": 3.82,
+    "min_futures_margin_buffer_ratio": 3.869,
+    "required_years": [
+      2021,
+      2022,
+      2023
+    ],
+    "stress_2x_btc_pnl_corr": 0.0314,
+    "stress_2x_max_dd_4h_pct": 0.0108,
+    "stress_2x_max_unit_delta_pct": 0.0,
+    "stress_2x_pf_daily": 10.5981,
+    "stress_2x_sharpe": 6.8608,
+    "stress_2x_t_stat_conservative": 5.6421,
+    "worst_carry_placebo_sharpe": -2.0817,
+    "yearly_net_pnl_baseline": {
+      "2021": 201.43451491452728,
+      "2022": 0.3871635844606752,
+      "2023": 24.57814648516245
+    },
+    "yearly_net_pnl_stress_2x": {
+      "2021": 193.3131255536549,
+      "2022": -1.138323714131943,
+      "2023": 20.25094414724579
+    }
+  },
+  "generated_at_utc": "2026-12-30T14:43:08.080891+00:00",
+  "schema_version": 1,
+  "strategy_id": "w4_sp_majors_btc_eth_k2"
+}

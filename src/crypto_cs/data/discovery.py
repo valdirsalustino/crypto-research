@@ -96,9 +96,12 @@ KNOWN_MIGRATION_HINTS: dict[str, str] = {
     "STRAXUSDT": "Delisted/migrated",
 }
 
-# Spread-out monthly probes across 2022-2026 to capture historical Top-35 volume leaders
-# including 2022 crash casualties (LUNAUSDT, FTTUSDT) and 2023-2026 listings/migrations.
+# Spread-out monthly probes across 2021-2026 to capture historical Top-35 volume leaders
+# including 2021 bull/crash leaders, 2022 crash casualties (LUNAUSDT, FTTUSDT), and 2023-2026 listings/migrations.
 DISCOVERY_PROBE_MONTHS: tuple[str, ...] = (
+    "2021-01",
+    "2021-05",
+    "2021-09",
     "2022-01",
     "2022-04",
     "2022-09",

@@ -1,0 +1,67 @@
+# Binance Regular Tier Segregated Spot + USDT-M Futures ($800 small retail wallet)
+venue_id = "binance_spot_perp"
+initial_capital_usd = 800.0
+perp_target_leverage = 2.5
+margin_rebal_floor_ratio = 0.22
+trailing_volume_days = 30
+min_listing_age_days = 30
+min_order_notional_usd = 10.0
+rebalance_deadband_usd = 10.0
+reduce_only_exempts_min_notional = true
+enforce_exchange_lot_filters = true
+maint_margin_rate_floor = 0.05
+delist_settlement_slippage_mult = 2.0
+idle_cash_apr = 0.0
+
+[baseline_friction]
+name = "baseline_taker_taker"
+
+[baseline_friction.spot]
+name = "spot_regular_taker"
+maker_fee_bps = 10.0
+taker_fee_bps = 10.0
+slippage_bps = 3.0
+assumed_execution = "taker"
+
+[baseline_friction.perp]
+name = "perp_regular_taker"
+maker_fee_bps = 2.0
+taker_fee_bps = 5.0
+slippage_bps = 3.0
+assumed_execution = "taker"
+
+[stress_2x_friction]
+name = "stress_2x_taker_taker"
+
+[stress_2x_friction.spot]
+name = "spot_stress_2x"
+maker_fee_bps = 20.0
+taker_fee_bps = 20.0
+slippage_bps = 6.0
+assumed_execution = "taker"
+
+[stress_2x_friction.perp]
+name = "perp_stress_2x"
+maker_fee_bps = 4.0
+taker_fee_bps = 10.0
+slippage_bps = 6.0
+assumed_execution = "taker"
+
+[blended_friction]
+name = "blended_bnb_maker_spot"
+
+[blended_friction.spot]
+name = "spot_bnb_blended"
+maker_fee_bps = 7.5
+taker_fee_bps = 7.5
+slippage_bps = 3.0
+assumed_execution = "blended"
+blended_maker_weight = 0.5
+adverse_selection_bps = 2.0
+
+[blended_friction.perp]
+name = "perp_regular_taker"
+maker_fee_bps = 2.0
+taker_fee_bps = 5.0
+slippage_bps = 3.0
+assumed_execution = "taker"

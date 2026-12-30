@@ -650,7 +650,7 @@ class PremiumDownloadSummary:
 async def download_premium_index_dataset(
     data_root: Path,
     *,
-    start_ym: str = "2021-12",
+    start_ym: str = "2020-11",
     concurrency: int = 32,
     verify_checksums: bool = False,
 ) -> PremiumDownloadSummary:
@@ -770,14 +770,15 @@ class DownloadSummary:
 async def download_binance_public_dataset(
     data_root: Path,
     *,
-    start_ym: str = "2021-12",
+    start_ym: str = "2020-11",
     target_min_symbols: int = 70,
-    target_max_symbols: int = 85,
+    target_max_symbols: int = 95,
     concurrency: int = 24,
     verify_checksums: bool = False,
     symbols_override: list[str] | None = None,
+    refresh_discovery: bool = False,
 ) -> DownloadSummary:
-    """Download 2021-12 -> latest closed UTC bar (up to 2026-12-31) for 70-85 USDT-M perpetuals.
+    """Download start_ym (default 2020-11) -> latest closed UTC bar (up to 2026-12-31) for USDT-M perpetuals.
 
     Uses data.binance.vision monthly archives for all completed months and FAPI REST backfill
     for the current in-progress month (e.g., 2026-12). Zero API keys required.
@@ -826,10 +827,13 @@ async def download_binance_public_dataset(
             symbols = sorted(set(symbols_override))
         else:
             cache_manifest = meta_dir / "discovered_symbols.json"
+            existing_syms: set[str] = set()
             if cache_manifest.exists():
-                cached_syms = json.loads(cache_manifest.read_text(encoding="utf-8"))
+                existing_syms = set(json.loads(cache_manifest.read_text(encoding="utf-8")))
+
+            if existing_syms and not refresh_discovery:
                 symbols = sorted(
-                    (set(cached_syms) - set(EXCLUDED_SYMBOLS)) | set(MANDATORY_HISTORICAL_DELISTED)
+                    (existing_syms - set(EXCLUDED_SYMBOLS)) | set(MANDATORY_HISTORICAL_DELISTED)
                 )
                 cache_manifest.write_text(json.dumps(symbols, indent=2) + "\n", encoding="utf-8")
                 logger.info("Loaded %d curated historical symbols from %s", len(symbols), cache_manifest)
@@ -840,11 +844,15 @@ async def download_binance_public_dataset(
                     target_max_symbols=target_max_symbols,
                     concurrency=concurrency,
                 )
-                symbols = sorted(
-                    (set(d.symbol for d in discovered) - set(EXCLUDED_SYMBOLS))
-                    | set(MANDATORY_HISTORICAL_DELISTED)
-                )
+                merged = existing_syms | {d.symbol for d in discovered} | set(MANDATORY_HISTORICAL_DELISTED)
+                symbols = sorted(merged - set(EXCLUDED_SYMBOLS))
                 cache_manifest.write_text(json.dumps(symbols, indent=2) + "\n", encoding="utf-8")
+                logger.info(
+                    "Refreshed historical symbol manifest: %d total symbols (%d existing, %d newly added).",
+                    len(symbols),
+                    len(existing_syms),
+                    len(set(symbols) - existing_syms),
+                )
 
         sem = asyncio.Semaphore(concurrency)
         k4h_map: dict[str, dict[int, tuple[float, float, float, float, float, float, int, float]]] = {

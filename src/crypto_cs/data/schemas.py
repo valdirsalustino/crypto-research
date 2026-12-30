@@ -92,6 +92,32 @@ EXCHANGE_FILTER_SCHEMA = pa.schema(
     ]
 )
 
+SPOT_EXCHANGE_FILTER_SCHEMA = pa.schema(
+    [
+        pa.field("symbol", pa.string(), nullable=False),  # Canonical Perp symbol key (e.g. 1000SHIBUSDT)
+        pa.field("spot_symbol", pa.string(), nullable=False),  # Raw Binance Spot ticker (e.g. SHIBUSDT)
+        pa.field("base_multiplier", pa.float64(), nullable=False),  # 1000.0 for 1000* Perp -> Spot bundles, else 1.0
+        pa.field("price_tick_size", pa.float64(), nullable=False),  # Normalized by base_multiplier
+        pa.field("qty_step_size", pa.float64(), nullable=False),  # Normalized by 1 / base_multiplier
+        pa.field("exchange_min_notional_usd", pa.float64(), nullable=False),
+        pa.field("spot_status", pa.string(), nullable=False),
+    ]
+)
+
+BYBIT_EXCHANGE_FILTER_SCHEMA = pa.schema(
+    [
+        pa.field("symbol", pa.string(), nullable=False),  # Canonical Binance Perp symbol key
+        pa.field("bybit_symbol", pa.string(), nullable=False),  # Raw Bybit ticker (e.g. SHIB1000USDT, 10000SATSUSDT)
+        pa.field("base_multiplier", pa.float64(), nullable=False),  # Price mult to normalize Bybit -> Binance units
+        pa.field("price_tick_size", pa.float64(), nullable=False),  # Normalized by base_multiplier
+        pa.field("qty_step_size", pa.float64(), nullable=False),  # Normalized by 1 / base_multiplier
+        pa.field("exchange_min_notional_usd", pa.float64(), nullable=False),
+        pa.field("tier1_maint_margin_rate", pa.float64(), nullable=False),
+        pa.field("funding_interval_min", pa.int32(), nullable=False),
+        pa.field("bybit_status", pa.string(), nullable=False),  # Trading or Closed
+    ]
+)
+
 
 def snap_funding_timestamps_ms(
     raw_ms: np.ndarray,

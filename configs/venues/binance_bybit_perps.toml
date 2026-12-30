@@ -1,0 +1,81 @@
+# Binance USDT-M + Bybit Linear Split-Collateral ($400 + $400 = $800)
+venue_id = "binance_bybit_perps"
+initial_capital_usd = 800.0
+per_venue_target_leverage = 1.5
+margin_rebal_floor_ratio = 0.30
+transfer_imbalance_threshold = 0.25
+min_transfer_amount_usd = 25.0
+transfer_cooldown_bars = 1
+min_30d_venue_vol_usd = 150000000.0
+max_entry_abs_basis_bps = 150.0
+emergency_exit_abs_basis_bps = 300.0
+trailing_volume_days = 30
+min_listing_age_days = 30
+vol_lookback_days = 14
+vol_cap_sigma = 6.0
+vol_cap_tail_risk_frac = 0.25
+min_order_notional_usd = 10.0
+rebalance_deadband_usd = 10.0
+reduce_only_exempts_min_notional = true
+enforce_exchange_lot_filters = true
+maint_margin_rate_floor = 0.05
+delist_settlement_slippage_mult = 2.0
+idle_cash_apr = 0.0
+
+[baseline_friction]
+name = "baseline_taker_taker"
+transfer_fee_usd = 1.0
+
+[baseline_friction.binance]
+name = "binance_regular_taker"
+maker_fee_bps = 2.0
+taker_fee_bps = 5.0
+slippage_bps = 3.0
+assumed_execution = "taker"
+
+[baseline_friction.bybit]
+name = "bybit_regular_taker"
+maker_fee_bps = 2.0
+taker_fee_bps = 5.5
+slippage_bps = 3.0
+assumed_execution = "taker"
+
+[stress_2x_friction]
+name = "stress_2x_taker_taker"
+transfer_fee_usd = 2.0
+
+[stress_2x_friction.binance]
+name = "binance_stress_2x"
+maker_fee_bps = 4.0
+taker_fee_bps = 10.0
+slippage_bps = 6.0
+assumed_execution = "taker"
+
+[stress_2x_friction.bybit]
+name = "bybit_stress_2x"
+maker_fee_bps = 4.0
+taker_fee_bps = 11.0
+slippage_bps = 6.0
+assumed_execution = "taker"
+
+[blended_friction]
+name = "blended_50pct_maker"
+transfer_fee_usd = 1.0
+
+[blended_friction.binance]
+name = "binance_blended"
+maker_fee_bps = 2.0
+taker_fee_bps = 5.0
+slippage_bps = 3.0
+assumed_execution = "blended"
+blended_maker_weight = 0.5
+adverse_selection_bps = 2.0
+
+[blended_friction.bybit]
+name = "bybit_blended"
+maker_fee_bps = 2.0
+taker_fee_bps = 5.5
+slippage_bps = 3.0
+assumed_execution = "blended"
+blended_maker_weight = 0.5
+adverse_selection_bps = 2.0
