@@ -1,0 +1,144 @@
+# Pre-registered Priority 3 Tier-1 Macro Screen (BTCUSDT OI-Flush + Basis Dislocation Reclaim)
+# Strictly bounded <= 2026-10-29T23:59:59Z so scalping-trader's 52-day tick cache (2026-10-30..2026-12-20)
+# remains 100% untouched Out-of-Sample for Tier 2.
+
+[vault]
+warmup_days = 5
+train_start_utc = "2021-11-06T00:00:00Z"
+train_end_utc = "2024-01-01T00:00:00Z"
+val_start_utc = "2024-01-01T00:00:00Z"
+val_end_utc = "2025-10-01T00:00:00Z"
+holdout_start_utc = "2025-10-01T00:00:00Z"
+holdout_end_utc = "2026-10-30T00:00:00Z"
+
+[pepperstone]
+initial_capital_usd = 1000.0
+risk_pct = 0.01
+min_lot = 0.01
+lot_step = 0.01
+overrun_cap = 1.08
+baseline_spread_usd = 15.0
+stress_spread_usd = 25.0
+slippage_bps = 0.5
+swap_per_lot_usd = -24.17
+wednesday_triple_swap = true
+rollover_utc_hour = 22
+pause_weekends_utc = true
+oi_pub_lag_sec = 15
+max_oi_age_sec = 900
+
+[gates]
+min_trades = 40
+min_pf = 1.30
+min_t_stat_conservative = 2.0
+max_dd_pct = 0.08
+min_side_trades = 10
+require_both_sides_positive = true
+control_strategy_id = "p3_price_basis_no_oi_control"
+family_trials = 4
+
+[[strategies]]
+id = "p3_oiflush_15m_fast"
+role = "Acute 15m flash-liquidation flush + basis dislocation reclaim"
+horizons_min = [15]
+require_oi_flush = true
+oi_flush_15m_pct = 0.006
+min_oi_z = 2.0
+spot_move_15m_bps = 80.0
+basis_dev_15m_bps = 8.0
+require_retail_confirm = false
+arm_expiry_min = 45
+basis_reclaim_bps = 5.0
+basis_max_residual_bps = 4.0
+price_reclaim_bps = 20.0
+max_retrace_frac = 0.65
+min_long_taker_share = 0.52
+max_short_taker_share = 0.48
+sl_buffer_pct = 0.0010
+min_sl_pct = 0.0075
+max_sl_pct = 0.0135
+tp_r_mult = 2.0
+max_hold_sec = 14400
+cooldown_sec = 3600
+post_sl_cooldown_sec = 7200
+
+[[strategies]]
+id = "p3_oiflush_60m_core"
+role = "Multi-wave 60m cascade exhaustion + basis dislocation reclaim"
+horizons_min = [60]
+require_oi_flush = true
+oi_flush_60m_pct = 0.010
+min_oi_z = 2.0
+spot_move_60m_bps = 120.0
+basis_dev_60m_bps = 10.0
+require_retail_confirm = false
+arm_expiry_min = 45
+basis_reclaim_bps = 5.0
+basis_max_residual_bps = 4.0
+price_reclaim_bps = 25.0
+max_retrace_frac = 0.65
+min_long_taker_share = 0.52
+max_short_taker_share = 0.48
+sl_buffer_pct = 0.0010
+min_sl_pct = 0.0075
+max_sl_pct = 0.0135
+tp_r_mult = 2.2
+max_hold_sec = 18000
+cooldown_sec = 3600
+post_sl_cooldown_sec = 7200
+
+[[strategies]]
+id = "p3_oiflush_dual_15m60m"
+role = "Dual-horizon (15m OR 60m) OI flush + contrarian retail-capitulation confirmation"
+horizons_min = [15, 60]
+require_oi_flush = true
+oi_flush_15m_pct = 0.006
+oi_flush_60m_pct = 0.010
+min_oi_z = 2.0
+spot_move_15m_bps = 80.0
+spot_move_60m_bps = 120.0
+basis_dev_15m_bps = 8.0
+basis_dev_60m_bps = 10.0
+require_retail_confirm = true
+arm_expiry_min = 45
+basis_reclaim_bps = 5.0
+basis_max_residual_bps = 4.0
+price_reclaim_bps = 20.0
+max_retrace_frac = 0.65
+min_long_taker_share = 0.52
+max_short_taker_share = 0.48
+sl_buffer_pct = 0.0010
+min_sl_pct = 0.0075
+max_sl_pct = 0.0135
+tp_r_mult = 2.1
+max_hold_sec = 18000
+cooldown_sec = 3600
+post_sl_cooldown_sec = 7200
+
+[[strategies]]
+id = "p3_price_basis_no_oi_control"
+role = "Ablation control: same price drop + basis dislocation + reclaim WITHOUT OI flush gate"
+horizons_min = [15, 60]
+require_oi_flush = false
+oi_flush_15m_pct = 0.0
+oi_flush_60m_pct = 0.0
+min_oi_z = 0.0
+spot_move_15m_bps = 80.0
+spot_move_60m_bps = 120.0
+basis_dev_15m_bps = 8.0
+basis_dev_60m_bps = 10.0
+require_retail_confirm = false
+arm_expiry_min = 45
+basis_reclaim_bps = 5.0
+basis_max_residual_bps = 4.0
+price_reclaim_bps = 20.0
+max_retrace_frac = 0.65
+min_long_taker_share = 0.52
+max_short_taker_share = 0.48
+sl_buffer_pct = 0.0010
+min_sl_pct = 0.0075
+max_sl_pct = 0.0135
+tp_r_mult = 2.0
+max_hold_sec = 18000
+cooldown_sec = 3600
+post_sl_cooldown_sec = 7200

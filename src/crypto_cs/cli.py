@@ -22,11 +22,25 @@ from crypto_cs.data.downloader import (
     download_binance_public_dataset,
     download_premium_index_dataset,
 )
+from crypto_cs.data.oiflush_downloader import download_p3_oiflush_dataset
 from crypto_cs.data.portal import MarketDataPortal
 from crypto_cs.data.spot_downloader import download_binance_spot_dataset
 from crypto_cs.engine.cross_venue_simulator import (
     build_cross_venue_context,
     run_cross_venue_simulation,
+)
+from crypto_cs.engine.oiflush_simulator import (
+    P3WaveConfig,
+    evaluate_p3_tier1_gates,
+    load_p3_dataset_from_parquet,
+    run_p3_simulation,
+    write_p3_tier1_scorecard,
+)
+from crypto_cs.engine.oimom_simulator import (
+    P4WaveConfig,
+    load_p4_dataset_from_parquet,
+    run_p4_simulation,
+    write_p4_scorecard,
 )
 from crypto_cs.engine.simulator import build_strategy_context, run_btc_buy_and_hold, run_simulation
 from crypto_cs.engine.spot_perp_simulator import build_spot_perp_context, run_spot_perp_simulation
@@ -1364,6 +1378,499 @@ def cmd_unlock_cross_venue_holdout(
         global_trials=wave.gates.global_trials,
     )
     console.print(f"[bold green]Cross-Venue Final Holdout report written -> {md_path}[/bold green]")
+
+
+@app.command("download-p3")
+def cmd_download_p3(
+    data_root: Path = typer.Option(Path("data"), help="Root directory for local Parquet lake."),
+    symbol: str = typer.Option("BTCUSDT", help="Symbol to download for Priority 3."),
+    start_date: str = typer.Option("2021-11-01", help="Earliest date YYYY-MM-DD (daily metrics start 2021-11-01)."),
+    end_date: str = typer.Option("2026-12-25", help="Latest date YYYY-MM-DD (covers Tier-1 + Tier-2 tick window)."),
+    concurrency: int = typer.Option(48, help="Concurrent HTTP connections for data.binance.vision."),
+    verify_checksums: bool = typer.Option(False, help="Verify SHA-256 .CHECKSUM for each ZIP."),
+    verbose: bool = typer.Option(False, "--verbose", "-v"),
+) -> None:
+    """Download zero-key Binance Vision 5m OI metrics + 1m Spot/Perp/Premium for Priority 3."""
+    _configure_logging(verbose)
+    summary = asyncio.run(
+        download_p3_oiflush_dataset(
+            data_root=data_root,
+            symbol=symbol,
+            start_date_str=start_date,
+            end_date_str=end_date,
+            concurrency=concurrency,
+            verify_checksums=verify_checksums,
+        )
+    )
+    console.print(
+        f"[bold green]P3 download complete ({summary.symbol}, {summary.start_date} -> {summary.end_date}):[/bold green] "
+        f"metrics_5m={summary.metrics_5m_rows:,} (missing_days={summary.metrics_missing_days}), "
+        f"perp_1m={summary.perp_1m_rows:,}, spot_1m={summary.spot_1m_rows:,}, "
+        f"premium_1m={summary.premium_1m_rows:,} -> {summary.output_dir}"
+    )
+
+
+def _run_p3_stage(
+    *,
+    data_root: Path,
+    wave: P3WaveConfig,
+    specs: tuple,
+    eval_start_utc,
+    eval_end_utc,
+    symbol: str = "BTCUSDT",
+):
+    dataset = load_p3_dataset_from_parquet(
+        data_root=data_root,
+        symbol=symbol,
+        eval_start_utc=eval_start_utc,
+        eval_end_utc=eval_end_utc,
+        warmup_days=wave.warmup_days,
+        pepperstone=wave.pepperstone,
+    )
+    pep = wave.pepperstone
+    raw_runs: list[dict] = []
+    control_s25 = None
+
+    for spec in specs:
+        console.print(f"Running P3 Tier-1 evaluation for [bold cyan]{spec.id}[/bold cyan]...")
+        s15 = run_p3_simulation(
+            dataset=dataset,
+            spec=spec,
+            pepperstone=pep,
+            eval_start_utc=eval_start_utc,
+            eval_end_utc=eval_end_utc,
+            spread_usd=pep.baseline_spread_usd,
+            quote_reference="spot",
+            num_trials=wave.gates.family_trials,
+        )
+        s25 = run_p3_simulation(
+            dataset=dataset,
+            spec=spec,
+            pepperstone=pep,
+            eval_start_utc=eval_start_utc,
+            eval_end_utc=eval_end_utc,
+            spread_usd=pep.stress_spread_usd,
+            quote_reference="spot",
+            num_trials=wave.gates.family_trials,
+        )
+        p25 = run_p3_simulation(
+            dataset=dataset,
+            spec=spec,
+            pepperstone=pep,
+            eval_start_utc=eval_start_utc,
+            eval_end_utc=eval_end_utc,
+            spread_usd=pep.stress_spread_usd,
+            quote_reference="perp",
+            num_trials=wave.gates.family_trials,
+        )
+        if spec.id == wave.gates.control_strategy_id:
+            control_s25 = s25
+        raw_runs.append({"spec": spec, "spot_15": s15, "spot_25": s25, "perp_25": p25})
+
+    bundles = []
+    passing = []
+    for item in raw_runs:
+        gate = evaluate_p3_tier1_gates(
+            stress_spot_metrics=item["spot_25"],
+            control_stress_spot_metrics=control_s25,
+            gates=wave.gates,
+        )
+        item["gate"] = gate
+        bundles.append(item)
+        if gate.all_passed:
+            passing.append((item["spec"].id, item["spot_25"], gate))
+    return bundles, passing
+
+
+@app.command("run-p3-train")
+def cmd_run_p3_train(
+    wave_config: Path = typer.Option(Path("configs/preregistered_p3_oiflush.toml")),
+    data_root: Path = typer.Option(Path("data")),
+    artifacts_dir: Path = typer.Option(Path("artifacts")),
+    verbose: bool = typer.Option(False, "--verbose", "-v"),
+) -> None:
+    """Run strictly Train-only (2021-11 -> 2023-12) Priority 3 OI-Flush Tier-1 screen."""
+    _configure_logging(verbose)
+    wave = P3WaveConfig.from_toml(wave_config)
+    bundles, passing = _run_p3_stage(
+        data_root=data_root,
+        wave=wave,
+        specs=wave.strategies,
+        eval_start_utc=wave.train_start_utc,
+        eval_end_utc=wave.train_end_utc,
+    )
+    code_sha = compute_codebase_hash(Path.cwd())
+    md_path = artifacts_dir / "p3_oiflush_train_scorecard.md"
+    json_path = artifacts_dir / "p3_oiflush_train_scorecard.json"
+    write_p3_tier1_scorecard(
+        report_path=md_path,
+        json_path=json_path,
+        stage_title="Priority 3 (OI-Flush + Basis Dislocation Reclaim) — Tier-1 Train Scorecard",
+        window_label=f"{wave.train_start_utc.date()} → {wave.train_end_utc.date()} UTC",
+        code_sha256=code_sha,
+        bundles=bundles,
+    )
+    if passing:
+        passing.sort(key=lambda item: (-item[1].t_stat_conservative, item[1].max_dd_pct, item[0]))
+        best_id, _, best_gate = passing[0]
+        write_is_gate_certificate(
+            certificate_path=artifacts_dir / "train_gate_certificate_p3.json",
+            strategy_id=best_id,
+            code_sha256=code_sha,
+            all_gates_passed=True,
+            gate_details=best_gate.details,
+        )
+        console.print(
+            f"[bold green]P3 TIER-1 TRAIN GATES PASSED ({len(passing)} eligible; champion = {best_id})![/bold green] "
+            "Certificate -> artifacts/train_gate_certificate_p3.json."
+        )
+    else:
+        console.print(
+            "[bold yellow]HARD KILL-GATE: No P3 hypothesis passed Tier-1 Train Spot-$25 gates.[/bold yellow]"
+        )
+    console.print(f"Report written -> {md_path}")
+
+
+@app.command("unlock-p3-validation")
+def cmd_unlock_p3_validation(
+    strategy_id: str = typer.Option(..., help="Frozen P3 Train champion strategy ID."),
+    allow_vault_validation: bool = typer.Option(False, "--allow-vault-validation"),
+    human_override_reason: str | None = typer.Option(None, "--human-override-reason"),
+    wave_config: Path = typer.Option(Path("configs/preregistered_p3_oiflush.toml")),
+    data_root: Path = typer.Option(Path("data")),
+    artifacts_dir: Path = typer.Option(Path("artifacts")),
+) -> None:
+    """One-shot Tier-1 Stage-1 Macro Validation (2024-01 -> 2025-09) for Priority 3."""
+    code_sha = compute_codebase_hash(Path.cwd())
+    try:
+        authorize_stage_vault(
+            stage="validation",
+            allow_unlock=allow_vault_validation,
+            strategy_id=strategy_id,
+            train_certificate_path=artifacts_dir / "train_gate_certificate_p3.json",
+            audit_log_path=artifacts_dir / "vault_access_audit.jsonl",
+            expected_code_sha256=code_sha,
+            human_override_reason=human_override_reason,
+        )
+    except VaultLockError as exc:
+        console.print(f"[bold red]P3 VALIDATION VAULT LOCKED:[/bold red] {exc}")
+        raise typer.Exit(code=2) from exc
+
+    wave = P3WaveConfig.from_toml(wave_config)
+    spec_map = {s.id: s for s in wave.strategies}
+    if strategy_id not in spec_map:
+        console.print(f"[red]Unknown strategy_id={strategy_id}[/red]")
+        raise typer.Exit(code=1)
+    specs_to_run = (spec_map[strategy_id], spec_map[wave.gates.control_strategy_id])
+    bundles, passing = _run_p3_stage(
+        data_root=data_root,
+        wave=wave,
+        specs=specs_to_run,
+        eval_start_utc=wave.val_start_utc,
+        eval_end_utc=wave.val_end_utc,
+    )
+    md_path = artifacts_dir / f"p3_validation_report_{strategy_id}.md"
+    json_path = artifacts_dir / f"p3_validation_report_{strategy_id}.json"
+    write_p3_tier1_scorecard(
+        report_path=md_path,
+        json_path=json_path,
+        stage_title=f"Priority 3 Tier-1 Stage-1 Validation — `{strategy_id}`",
+        window_label=f"{wave.val_start_utc.date()} → {wave.val_end_utc.date()} UTC",
+        code_sha256=code_sha,
+        bundles=bundles,
+    )
+    if any(p[0] == strategy_id for p in passing):
+        best_gate = [p[2] for p in passing if p[0] == strategy_id][0]
+        write_is_gate_certificate(
+            certificate_path=artifacts_dir / "validation_gate_certificate_p3.json",
+            strategy_id=strategy_id,
+            code_sha256=code_sha,
+            all_gates_passed=True,
+            gate_details=best_gate.details,
+        )
+        console.print("[bold green]P3 VALIDATION GATES PASSED![/bold green]")
+    else:
+        console.print("[bold yellow]P3 Validation gates did not pass.[/bold yellow]")
+    console.print(f"Report written -> {md_path}")
+
+
+@app.command("unlock-p3-holdout")
+def cmd_unlock_p3_holdout(
+    strategy_id: str = typer.Option(..., help="Frozen P3 Train+Val champion strategy ID."),
+    allow_vault_holdout: bool = typer.Option(False, "--allow-vault-holdout"),
+    human_override_reason: str | None = typer.Option(None, "--human-override-reason"),
+    wave_config: Path = typer.Option(Path("configs/preregistered_p3_oiflush.toml")),
+    data_root: Path = typer.Option(Path("data")),
+    artifacts_dir: Path = typer.Option(Path("artifacts")),
+) -> None:
+    """One-shot Tier-1 Stage-2 Pre-Tick Holdout (2025-10 -> 2026-10-29) for Priority 3."""
+    code_sha = compute_codebase_hash(Path.cwd())
+    try:
+        authorize_stage_vault(
+            stage="holdout",
+            allow_unlock=allow_vault_holdout,
+            strategy_id=strategy_id,
+            train_certificate_path=artifacts_dir / "train_gate_certificate_p3.json",
+            validation_certificate_path=artifacts_dir / "validation_gate_certificate_p3.json",
+            audit_log_path=artifacts_dir / "vault_access_audit.jsonl",
+            expected_code_sha256=code_sha,
+            human_override_reason=human_override_reason,
+        )
+    except VaultLockError as exc:
+        console.print(f"[bold red]P3 HOLDOUT VAULT LOCKED:[/bold red] {exc}")
+        raise typer.Exit(code=2) from exc
+
+    wave = P3WaveConfig.from_toml(wave_config)
+    spec_map = {s.id: s for s in wave.strategies}
+    specs_to_run = (spec_map[strategy_id], spec_map[wave.gates.control_strategy_id])
+    bundles, _ = _run_p3_stage(
+        data_root=data_root,
+        wave=wave,
+        specs=specs_to_run,
+        eval_start_utc=wave.holdout_start_utc,
+        eval_end_utc=wave.holdout_end_utc,
+    )
+    md_path = artifacts_dir / f"p3_holdout_report_{strategy_id}.md"
+    json_path = artifacts_dir / f"p3_holdout_report_{strategy_id}.json"
+    write_p3_tier1_scorecard(
+        report_path=md_path,
+        json_path=json_path,
+        stage_title=f"Priority 3 Tier-1 Stage-2 Pre-Tick Holdout — `{strategy_id}`",
+        window_label=f"{wave.holdout_start_utc.date()} → 2026-10-29 UTC (Strictly Pre-Tick)",
+        code_sha256=code_sha,
+        bundles=bundles,
+    )
+    console.print(f"[bold green]P3 Pre-Tick Holdout report written -> {md_path}[/bold green]")
+
+
+def _run_p4_stage(
+    *,
+    data_root: Path,
+    wave: P4WaveConfig,
+    specs: tuple,
+    eval_start_utc,
+    eval_end_utc,
+    symbol: str = "BTCUSDT",
+):
+    dataset = load_p4_dataset_from_parquet(
+        data_root=data_root,
+        symbol=symbol,
+        eval_start_utc=eval_start_utc,
+        eval_end_utc=eval_end_utc,
+        warmup_days=wave.warmup_days,
+        pepperstone=wave.pepperstone,
+    )
+    pep = wave.pepperstone
+    raw_runs: list[dict] = []
+    control_s25 = None
+
+    for spec in specs:
+        console.print(f"Running P4 Tier-1 evaluation for [bold cyan]{spec.id}[/bold cyan]...")
+        s15 = run_p4_simulation(
+            dataset=dataset,
+            spec=spec,
+            pepperstone=pep,
+            eval_start_utc=eval_start_utc,
+            eval_end_utc=eval_end_utc,
+            spread_usd=pep.baseline_spread_usd,
+            quote_reference="spot",
+            num_trials=wave.gates.family_trials,
+        )
+        s25 = run_p4_simulation(
+            dataset=dataset,
+            spec=spec,
+            pepperstone=pep,
+            eval_start_utc=eval_start_utc,
+            eval_end_utc=eval_end_utc,
+            spread_usd=pep.stress_spread_usd,
+            quote_reference="spot",
+            num_trials=wave.gates.family_trials,
+        )
+        p25 = run_p4_simulation(
+            dataset=dataset,
+            spec=spec,
+            pepperstone=pep,
+            eval_start_utc=eval_start_utc,
+            eval_end_utc=eval_end_utc,
+            spread_usd=pep.stress_spread_usd,
+            quote_reference="perp",
+            num_trials=wave.gates.family_trials,
+        )
+        if spec.id == wave.gates.control_strategy_id:
+            control_s25 = s25
+        raw_runs.append({"spec": spec, "spot_15": s15, "spot_25": s25, "perp_25": p25})
+
+    bundles = []
+    passing = []
+    for item in raw_runs:
+        gate = evaluate_p3_tier1_gates(
+            stress_spot_metrics=item["spot_25"],
+            control_stress_spot_metrics=control_s25,
+            gates=wave.gates,
+        )
+        item["gate"] = gate
+        bundles.append(item)
+        if gate.all_passed:
+            passing.append((item["spec"].id, item["spot_25"], gate))
+    return bundles, passing
+
+
+@app.command("run-p4-train")
+def cmd_run_p4_train(
+    wave_config: Path = typer.Option(Path("configs/preregistered_p4_oimom.toml")),
+    data_root: Path = typer.Option(Path("data")),
+    artifacts_dir: Path = typer.Option(Path("artifacts")),
+    verbose: bool = typer.Option(False, "--verbose", "-v"),
+) -> None:
+    """Run strictly Train-only (2021-11 -> 2023-12) Priority 4 OI-Momentum Tier-1 screen."""
+    _configure_logging(verbose)
+    wave = P4WaveConfig.from_toml(wave_config)
+    bundles, passing = _run_p4_stage(
+        data_root=data_root,
+        wave=wave,
+        specs=wave.strategies,
+        eval_start_utc=wave.train_start_utc,
+        eval_end_utc=wave.train_end_utc,
+    )
+    code_sha = compute_codebase_hash(Path.cwd())
+    md_path = artifacts_dir / "p4_oimom_train_scorecard.md"
+    json_path = artifacts_dir / "p4_oimom_train_scorecard.json"
+    write_p4_scorecard(
+        report_path=md_path,
+        json_path=json_path,
+        stage_title="Priority 4 (OI-Confirmed Momentum & Volatility-Breakout) — Tier-1 Train Scorecard",
+        window_label=f"{wave.train_start_utc.date()} → {wave.train_end_utc.date()} UTC",
+        code_sha256=code_sha,
+        bundles=bundles,
+    )
+    if passing:
+        passing.sort(key=lambda item: (-item[1].t_stat_conservative, item[1].max_dd_pct, item[0]))
+        best_id, _, best_gate = passing[0]
+        write_is_gate_certificate(
+            certificate_path=artifacts_dir / "train_gate_certificate_p4.json",
+            strategy_id=best_id,
+            code_sha256=code_sha,
+            all_gates_passed=True,
+            gate_details=best_gate.details,
+        )
+        console.print(
+            f"[bold green]P4 TIER-1 TRAIN GATES PASSED ({len(passing)} eligible; champion = {best_id})![/bold green] "
+            "Certificate -> artifacts/train_gate_certificate_p4.json."
+        )
+    else:
+        console.print(
+            "[bold yellow]HARD KILL-GATE: No P4 OI-Momentum hypothesis passed Tier-1 Train Spot-$25 gates.[/bold yellow]"
+        )
+    console.print(f"Report written -> {md_path}")
+
+
+@app.command("unlock-p4-validation")
+def cmd_unlock_p4_validation(
+    strategy_id: str = typer.Option(..., help="Frozen P4 Train champion strategy ID."),
+    allow_vault_validation: bool = typer.Option(False, "--allow-vault-validation"),
+    human_override_reason: str | None = typer.Option(None, "--human-override-reason"),
+    wave_config: Path = typer.Option(Path("configs/preregistered_p4_oimom.toml")),
+    data_root: Path = typer.Option(Path("data")),
+    artifacts_dir: Path = typer.Option(Path("artifacts")),
+) -> None:
+    """One-shot Tier-1 Stage-1 Macro Validation (2024-01 -> 2025-09) for Priority 4."""
+    code_sha = compute_codebase_hash(Path.cwd())
+    try:
+        authorize_stage_vault(
+            stage="validation",
+            allow_unlock=allow_vault_validation,
+            strategy_id=strategy_id,
+            train_certificate_path=artifacts_dir / "train_gate_certificate_p4.json",
+            audit_log_path=artifacts_dir / "vault_access_audit.jsonl",
+            expected_code_sha256=code_sha,
+            human_override_reason=human_override_reason,
+        )
+    except VaultLockError as exc:
+        console.print(f"[bold red]P4 VALIDATION VAULT LOCKED:[/bold red] {exc}")
+        raise typer.Exit(code=2) from exc
+
+    wave = P4WaveConfig.from_toml(wave_config)
+    spec_map = {s.id: s for s in wave.strategies}
+    specs_to_run = (spec_map[strategy_id], spec_map[wave.gates.control_strategy_id])
+    bundles, passing = _run_p4_stage(
+        data_root=data_root,
+        wave=wave,
+        specs=specs_to_run,
+        eval_start_utc=wave.val_start_utc,
+        eval_end_utc=wave.val_end_utc,
+    )
+    md_path = artifacts_dir / f"p4_validation_report_{strategy_id}.md"
+    json_path = artifacts_dir / f"p4_validation_report_{strategy_id}.json"
+    write_p4_scorecard(
+        report_path=md_path,
+        json_path=json_path,
+        stage_title=f"Priority 4 Tier-1 Stage-1 Validation — `{strategy_id}`",
+        window_label=f"{wave.val_start_utc.date()} → {wave.val_end_utc.date()} UTC",
+        code_sha256=code_sha,
+        bundles=bundles,
+    )
+    if any(p[0] == strategy_id for p in passing):
+        best_gate = [p[2] for p in passing if p[0] == strategy_id][0]
+        write_is_gate_certificate(
+            certificate_path=artifacts_dir / "validation_gate_certificate_p4.json",
+            strategy_id=strategy_id,
+            code_sha256=code_sha,
+            all_gates_passed=True,
+            gate_details=best_gate.details,
+        )
+        console.print("[bold green]P4 VALIDATION GATES PASSED![/bold green]")
+    else:
+        console.print("[bold yellow]P4 Validation gates did not pass.[/bold yellow]")
+    console.print(f"Report written -> {md_path}")
+
+
+@app.command("unlock-p4-holdout")
+def cmd_unlock_p4_holdout(
+    strategy_id: str = typer.Option(..., help="Frozen P4 Train+Val champion strategy ID."),
+    allow_vault_holdout: bool = typer.Option(False, "--allow-vault-holdout"),
+    human_override_reason: str | None = typer.Option(None, "--human-override-reason"),
+    wave_config: Path = typer.Option(Path("configs/preregistered_p4_oimom.toml")),
+    data_root: Path = typer.Option(Path("data")),
+    artifacts_dir: Path = typer.Option(Path("artifacts")),
+) -> None:
+    """One-shot Tier-1 Stage-2 Pre-Tick Holdout (2025-10 -> 2026-10-29) for Priority 4."""
+    code_sha = compute_codebase_hash(Path.cwd())
+    try:
+        authorize_stage_vault(
+            stage="holdout",
+            allow_unlock=allow_vault_holdout,
+            strategy_id=strategy_id,
+            train_certificate_path=artifacts_dir / "train_gate_certificate_p4.json",
+            validation_certificate_path=artifacts_dir / "validation_gate_certificate_p4.json",
+            audit_log_path=artifacts_dir / "vault_access_audit.jsonl",
+            expected_code_sha256=code_sha,
+            human_override_reason=human_override_reason,
+        )
+    except VaultLockError as exc:
+        console.print(f"[bold red]P4 HOLDOUT VAULT LOCKED:[/bold red] {exc}")
+        raise typer.Exit(code=2) from exc
+
+    wave = P4WaveConfig.from_toml(wave_config)
+    spec_map = {s.id: s for s in wave.strategies}
+    specs_to_run = (spec_map[strategy_id], spec_map[wave.gates.control_strategy_id])
+    bundles, _ = _run_p4_stage(
+        data_root=data_root,
+        wave=wave,
+        specs=specs_to_run,
+        eval_start_utc=wave.holdout_start_utc,
+        eval_end_utc=wave.holdout_end_utc,
+    )
+    md_path = artifacts_dir / f"p4_holdout_report_{strategy_id}.md"
+    json_path = artifacts_dir / f"p4_holdout_report_{strategy_id}.json"
+    write_p4_scorecard(
+        report_path=md_path,
+        json_path=json_path,
+        stage_title=f"Priority 4 Tier-1 Stage-2 Pre-Tick Holdout — `{strategy_id}`",
+        window_label=f"{wave.holdout_start_utc.date()} → 2026-10-29 UTC (Strictly Pre-Tick)",
+        code_sha256=code_sha,
+        bundles=bundles,
+    )
+    console.print(f"[bold green]P4 Pre-Tick Holdout report written -> {md_path}[/bold green]")
 
 
 if __name__ == "__main__":

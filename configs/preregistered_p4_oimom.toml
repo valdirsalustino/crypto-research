@@ -1,0 +1,150 @@
+# Pre-registered Priority 4 Tier-1 Macro Screen (BTCUSDT OI-Confirmed Momentum & Volatility-Breakout)
+# Uses cached 5-year BTCUSDT 5m OI + 1m Spot/Perp dataset strictly <= 2026-10-29T23:59:59Z
+# so scalping-trader's 52-day tick cache (2026-10-30..2026-12-20) stays 100% Out-of-Sample.
+
+[vault]
+warmup_days = 5
+train_start_utc = "2021-11-06T00:00:00Z"
+train_end_utc = "2024-01-01T00:00:00Z"
+val_start_utc = "2024-01-01T00:00:00Z"
+val_end_utc = "2025-10-01T00:00:00Z"
+holdout_start_utc = "2025-10-01T00:00:00Z"
+holdout_end_utc = "2026-10-30T00:00:00Z"
+
+[pepperstone]
+initial_capital_usd = 1000.0
+risk_pct = 0.01
+min_lot = 0.01
+lot_step = 0.01
+overrun_cap = 1.08
+baseline_spread_usd = 15.0
+stress_spread_usd = 25.0
+slippage_bps = 0.5
+swap_per_lot_usd = -24.17
+wednesday_triple_swap = true
+rollover_utc_hour = 22
+pause_weekends_utc = true
+oi_pub_lag_sec = 15
+max_oi_age_sec = 900
+
+[gates]
+min_trades = 40
+min_pf = 1.30
+min_t_stat_conservative = 2.0
+max_dd_pct = 0.10
+min_side_trades = 10
+require_both_sides_positive = true
+control_strategy_id = "p4_breakout_no_oi_control"
+family_trials = 4
+
+[[strategies]]
+id = "p4_oi_breakout_core"
+role = "12h Spot range breakout confirmed by OI expansion (LONG) or OI flush/expand (SHORT)"
+oi_mode = "breakout_conviction"
+breakout_hours = 12
+min_spot_ret_60m_bps = 60.0
+long_oi_60m_min_pct = 0.004
+long_oi_z_min = 1.0
+short_oi_flush_60m_pct = 0.006
+short_oi_flush_z_min = 1.0
+short_allow_oi_expand = true
+short_oi_expand_60m_pct = 0.004
+min_long_taker_15m = 0.54
+max_short_taker_15m = 0.46
+min_basis_align_bps = 1.0
+atr_sl_mult = 1.5
+min_sl_pct = 0.0080
+max_sl_pct = 0.0180
+tp_r_mult = 2.5
+use_trailing_stop = false
+max_hold_sec = 43200
+cooldown_sec = 14400
+post_sl_cooldown_sec = 21600
+
+[[strategies]]
+id = "p4_oi_impulse_cont"
+role = "Pure 60m OI-backed impulse continuation (LONG on +OI expansion, SHORT on -OI liquidation flush)"
+oi_mode = "impulse_asymmetric"
+breakout_hours = 0
+min_spot_ret_60m_bps = 100.0
+long_oi_60m_min_pct = 0.006
+long_oi_z_min = 1.5
+short_oi_flush_60m_pct = 0.008
+short_oi_flush_z_min = 1.5
+short_allow_oi_expand = false
+min_long_taker_15m = 0.55
+max_short_taker_15m = 0.45
+min_basis_align_bps = 1.5
+atr_sl_mult = 1.4
+min_sl_pct = 0.0080
+max_sl_pct = 0.0160
+tp_r_mult = 2.2
+use_trailing_stop = false
+max_hold_sec = 36000
+cooldown_sec = 14400
+post_sl_cooldown_sec = 21600
+
+[[strategies]]
+id = "p4_oi_squeeze_vol_exp"
+role = "Volatility compression (4h/24h ATR <= 0.85) + 4h OI build-up 6h range breakout"
+oi_mode = "buildup_squeeze"
+breakout_hours = 6
+min_spot_ret_60m_bps = 50.0
+long_oi_60m_min_pct = 0.004
+buildup_oi_4h_min_pct = 0.006
+max_vol_compression_ratio = 0.85
+min_long_taker_15m = 0.56
+max_short_taker_15m = 0.44
+min_basis_align_bps = 1.0
+atr_sl_mult = 1.5
+min_sl_pct = 0.0075
+max_sl_pct = 0.0160
+tp_r_mult = 2.5
+use_trailing_stop = false
+max_hold_sec = 43200
+cooldown_sec = 14400
+post_sl_cooldown_sec = 21600
+
+[[strategies]]
+id = "p4_oi_breakout_trail"
+role = "12h OI-conviction breakout with causal ATR trailing stop (activates at +1.0R, 4.0R cap)"
+oi_mode = "breakout_conviction"
+breakout_hours = 12
+min_spot_ret_60m_bps = 60.0
+long_oi_60m_min_pct = 0.004
+long_oi_z_min = 1.0
+short_oi_flush_60m_pct = 0.006
+short_oi_flush_z_min = 1.0
+short_allow_oi_expand = true
+short_oi_expand_60m_pct = 0.004
+min_long_taker_15m = 0.54
+max_short_taker_15m = 0.46
+min_basis_align_bps = 1.0
+atr_sl_mult = 1.5
+min_sl_pct = 0.0080
+max_sl_pct = 0.0180
+tp_r_mult = 4.0
+use_trailing_stop = true
+trail_activate_r = 1.0
+trail_atr_mult = 1.8
+max_hold_sec = 57600
+cooldown_sec = 14400
+post_sl_cooldown_sec = 21600
+
+[[strategies]]
+id = "p4_breakout_no_oi_control"
+role = "Ablation control: identical 12h Spot range breakout + taker/basis alignment WITHOUT OI filter"
+oi_mode = "none"
+breakout_hours = 12
+min_spot_ret_60m_bps = 60.0
+min_long_taker_15m = 0.54
+max_short_taker_15m = 0.46
+min_basis_align_bps = 1.0
+atr_sl_mult = 1.5
+min_sl_pct = 0.0080
+max_sl_pct = 0.0180
+tp_r_mult = 2.5
+use_trailing_stop = false
+max_hold_sec = 43200
+cooldown_sec = 14400
+post_sl_cooldown_sec = 21600
